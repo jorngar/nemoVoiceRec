@@ -1,0 +1,37 @@
+# Voices on a server, with HTTPS. From this folder:
+#   cp .env.example .env      and set VOICES_DOMAIN
+#   docker compose up -d --build
+#   docker compose exec voices node server/cli.cjs install-transcription
+#   docker compose exec voices node server/cli.cjs add you@example.com --admin
+name: voices
+services:
+  voices:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    environment:
+      VOICES_URL: https://${VOICES_DOMAIN:?Set VOICES_DOMAIN in deploy/.env}
+      VOICES_ALLOW_PRIVATE_HOSTS: ${VOICES_ALLOW_PRIVATE_HOSTS:-}
+    volumes:
+      - data:/data
+    # Only the proxy below can reach it, and it can change nothing but /data.
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [voices]
+    environment:
+      VOICES_DOMAIN: ${VOICES_DOMAIN}
+    ports:
+      - "${VOICES_HTTP_PORT:-80}:80"
+      - "${VOICES_HTTPS_PORT:-443}:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+volumes:
+  data:
+  certificates:

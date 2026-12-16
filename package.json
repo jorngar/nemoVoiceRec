@@ -1,6 +1,6 @@
 {
   "name": "voices-recorder",
-  "version": "0.1.0",
+  "version": "0.4.0",
   "description": "A quiet place for every voice.",
   "main": "electron/main.cjs",
   "scripts": {
@@ -9,8 +9,10 @@
     "build": "tsc --noEmit && vite build",
     "build:web": "tsc --noEmit && vite build --outDir dist-web",
     "preview:web": "vite preview --outDir dist-web",
-    "build:mac": "npm run build && python3 scripts/bundle-runtime.py && node scripts/package.mjs --mac",
-    "build:win": "npm run build && node scripts/package.mjs --win",
+    "build:hosted": "tsc --noEmit && vite build --mode hosted --outDir dist-hosted",
+    "start:web": "node server/main.cjs",
+    "build:mac": "npm run build && node scripts/fetch-ffmpeg.mjs --mac && node scripts/package.mjs --mac",
+    "build:win": "npm run build && node scripts/fetch-ffmpeg.mjs --win && node scripts/package.mjs --win",
     "package": "npm run build:mac",
     "start": "electron . --production",
     "test": "node --test tests/*.test.cjs",
@@ -22,8 +24,10 @@
   "dependencies": {
     "docx": "^9.8.1",
     "lucide-react": "^1.48.0",
+    "mediabunny": "^1.65.2",
     "react": "^19.3.0",
-    "react-dom": "^19.3.0"
+    "react-dom": "^19.3.0",
+    "ssh2": "^1.17.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
@@ -47,30 +51,26 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
-      "package.json"
+      "package.json",
+      "!node_modules/cpu-features/build/**",
+      "!node_modules/ssh2/lib/protocol/crypto/build/**"
     ],
     "mac": {
       "category": "public.app-category.productivity",
       "target": "dir",
       "extendInfo": {
-        "NSMicrophoneUsageDescription": "Voices uses your microphone to record conversations and create speaker-labeled transcripts."
+        "NSMicrophoneUsageDescription": "Voices uses your microphone to record conversations and create speaker-labeled transcripts.",
+        "NSAudioCaptureUsageDescription": "Voices records what this Mac plays, such as the other people in an online call, together with your microphone, when you record, to create speaker-labeled transcripts."
       },
       "icon": "build/icon.icns",
       "extraResources": [
         {
-          "from": ".runtime/speech-bundle",
-          "to": "speech",
+          "from": ".runtime/ffmpeg/darwin-arm64",
+          "to": "ffmpeg",
           "filter": [
-            "bin/**/*",
-            "lib/**/*.dylib",
-            "share/**/*"
-          ]
-        },
-        {
-          "from": ".runtime/models",
-          "to": "models",
-          "filter": [
-            "*.gguf"
+            "ffmpeg",
+            "README.txt",
+            "LICENSE.txt"
           ]
         }
       ]
@@ -80,13 +80,29 @@
     },
     "win": {
       "target": "nsis",
-      "icon": "build/icon-1024.png"
+      "icon": "build/icon-1024.png",
+      "extraResources": [
+        {
+          "from": ".runtime/ffmpeg/win32-x64",
+          "to": "ffmpeg",
+          "filter": [
+            "ffmpeg.exe",
+            "README.txt",
+            "LICENSE.txt"
+          ]
+        }
+      ]
+    },
+    "dmg": {
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
     },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
-      "artifactName": "${productName}-Setup-${version}-${arch}.${ext}"
-    }
+      "artifactName": "${productName}-Setup-${version}-${arch}.${ext}",
+      "include": "build/installer.nsh"
+    },
+    "npmRebuild": false
   }
 }

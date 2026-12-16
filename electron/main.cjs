@@ -8,16 +8,59 @@ const {
   Menu,
   protocol,
   powerMonitor,
+  desktopCapturer,
+  safeStorage,
+  shell,
 } = require("electron");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { spawnBackground } = require("./background.cjs");
 const { Readable } = require("node:stream");
-const { normalizeTranscript, parseRTTM } = require("./transcript.cjs");
-const { importAudio, RATE } = require("./importer.cjs");
-const { planChunks, writeUtterances } = require("./chunks.cjs");
-const { LANGUAGES, validLanguage, recognizer } = require("./language.cjs");
-const { buildPrompt, runHermes, defaultHermes } = require("./summary.cjs");
+const { importAudio } = require("./importer.cjs");
+const { transcribeRecording, applyTranscript } = require("./transcribe.cjs");
+const { LANGUAGES, validLanguage } = require("./language.cjs");
+const {
+  buildPrompt,
+  buildNamesPrompt,
+  parseNames,
+  WORKFLOWS,
+} = require("./summary.cjs");
+const {
+  AGENTS,
+  agentPath,
+  serverAgentPath,
+  listAgents,
+  currentAgent,
+  runAgent,
+} = require("./agents.cjs");
+const {
+  cleanServer,
+  serverLabel,
+  sshProgram,
+  checkServer,
+} = require("./remote.cjs");
+const { readKey, ensureKey, addKeyWithPassword } = require("./keysetup.cjs");
+const { installKilo } = require("./tools.cjs");
+const {
+  ENGINE_VERSION,
+  SPEAKER_MODEL,
+  engineProgram,
+  speechSetup,
+} = require("./speech.cjs");
+const { meetingLink, allowedInCall } = require("./meeting.cjs");
+const { connectionStore } = require("./connections.cjs");
+const { odooSync } = require("./odoosync.cjs");
+const {
+  LEVELS,
+  SAFEST,
+  readGraphics,
+  saveGraphics,
+  startLevel,
+  applyLevel,
+  gpuFailed,
+  clearGpuCaches,
+  logger,
+} = require("./graphics.cjs");
 // Recordings stream from disk (with Range support for seeking) instead of crossing IPC.
 protocol.registerSchemesAsPrivileged([
   {
@@ -47,6 +90,17 @@ const location = (() => {
     return {};
   }
 })();
+// Voices' own SSH key stays in the app-data folder on this computer's disk (ssh checks the
+// key file's permissions), even when the library lives on another drive.
+const sshKeyDirectory = path.join(
+  process.env.VOICES_DATA_DIR || app.getPath("userData"),
+  "ssh",
+);
+// Agents Voices installs itself (Kilo Code), on the same disk.
+const toolsDirectory = path.join(
+  process.env.VOICES_DATA_DIR || app.getPath("userData"),
+  "tools",
+);
 const dataDirectory =
   process.env.VOICES_DATA_DIR ||
   location.dataDirectory ||
@@ -67,6 +121,71 @@ process.env.NEMO_SPEECH_MODEL_DIR ||=
   (app.isPackaged
     ? path.join(dataDirectory, "models")
     : path.resolve(".runtime/model-cache/models"));
+// Transcription, installed on request (Install transcription; see speech.cjs).
+const speech = speechSetup({
+  paths: speechPaths(),
+  onChange: (state) => win?.webContents.send("speech:state", state),
+});
+// Graphics settings (see graphics.cjs) and the local log, before the app is ready.
+const logFile = path.join(dataDirectory, "logs", "voices.log");
+const log = logger(logFile);
+const graphicsFile = path.join(dataDirectory, "graphics.json");
+const savedGraphics = readGraphics(graphicsFile, app.getVersion());
+const graphicsLevel = startLevel(savedGraphics);
+const stillFailing = savedGraphics.unfinished && savedGraphics.level === SAFEST;
+if (graphicsLevel !== savedGraphics.level)
+  clearGpuCaches([dataDirectory, path.join(dataDirectory, "session")]);
+saveGraphics(graphicsFile, app.getVersion(), graphicsLevel, true);
+applyLevel(app, graphicsLevel);
+const startedAt = Date.now();
+log(
+  `Voices ${app.getVersion()} (Electron ${process.versions.electron}) on ${process.platform} ${require("node:os").release()} ${process.arch}; graphics: ${LEVELS[graphicsLevel].name}${savedGraphics.unfinished ? " (the last start didn't finish)" : ""}`,
+);
+// The start counts as finished once the window has been up for 10 seconds, or when Voices
+// quits normally before that.
+let startFinished = false;
+const finishStart = (how) => {
+  if (startFinished) return;
+  startFinished = true;
+  saveGraphics(graphicsFile, app.getVersion(), graphicsLevel, false);
+  log(how);
+};
+app.on("will-quit", () => finishStart("Quit"));
+// A GPU process that fails while Voices starts (white window, then the app closes): save the
+// next, safer level and restart at once. Never during a recording, call or transcription.
+app.on("child-process-gone", (_event, details) => {
+  log(
+    `${details.type} process ended: ${details.reason}, exit code ${details.exitCode}${details.name ? ` (${details.name})` : ""}`,
+  );
+  if (
+    !gpuFailed(details) ||
+    Date.now() - startedAt > 30000 ||
+    graphicsLevel === SAFEST ||
+    recording ||
+    busy ||
+    call
+  )
+    return;
+  startFinished = true;
+  saveGraphics(graphicsFile, app.getVersion(), graphicsLevel + 1, false);
+  clearGpuCaches([dataDirectory, path.join(dataDirectory, "session")]);
+  log(`Restarting with graphics: ${LEVELS[graphicsLevel + 1].name}`);
+  if (!process.env.VOICES_NO_RELAUNCH) app.relaunch();
+  app.exit(0);
+});
+// Tools the user connects (Odoo, Strapi…): addresses in connections.json, each key encrypted
+// by the operating system (safeStorage) and only ever decrypted here.
+const connections = connectionStore({
+  file: path.join(dataDirectory, "connections.json"),
+  vault: {
+    available: () =>
+      safeStorage.isEncryptionAvailable() &&
+      (process.platform !== "linux" ||
+        safeStorage.getSelectedStorageBackend() !== "basic_text"),
+    encrypt: (text) => safeStorage.encryptString(text).toString("base64"),
+    decrypt: (data) => safeStorage.decryptString(Buffer.from(data, "base64")),
+  },
+});
 let summaryProcess = null,
   summaryCancelled = false;
 let win,
@@ -81,23 +200,53 @@ const validateId = (id) => {
   return id;
 };
 const file = (id, ext) => path.join(root(), `${validateId(id)}.${ext}`);
+// FFmpeg for imports: VOICES_FFMPEG, else the copy bundled with the app (resources/ffmpeg),
+// else the one scripts/fetch-ffmpeg.mjs downloaded for development, else one already
+// installed on this computer.
+function ffmpegPath() {
+  if (process.env.VOICES_FFMPEG) return process.env.VOICES_FFMPEG;
+  const name = process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
+  const platform = process.platform === "win32" ? "win32-x64" : "darwin-arm64";
+  return (
+    [
+      app.isPackaged
+        ? path.join(process.resourcesPath, "ffmpeg", name)
+        : path.resolve(".runtime/ffmpeg", platform, name),
+      ...(process.platform === "win32"
+        ? []
+        : ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"].map((dir) =>
+            path.join(dir, name),
+          )),
+    ].find((candidate) => require("node:fs").existsSync(candidate)) || null
+  );
+}
+// Where transcription is installed (see speech.cjs): the engine in the library folder, the
+// models in the model folder (location.json can move it). Development uses the same layout
+// under .runtime/ (scripts/setup-runtime.sh). VOICES_ENGINE and VOICES_MODEL override the
+// engine and speaker model for development; there is no setting for users.
+function speechPaths() {
+  const engineDir = app.isPackaged
+    ? path.join(dataDirectory, "speech", ENGINE_VERSION)
+    : path.resolve(".runtime/engine", ENGINE_VERSION);
+  return {
+    engineDir,
+    engine: process.env.VOICES_ENGINE || engineProgram(engineDir),
+    speakerModel:
+      process.env.VOICES_MODEL ||
+      (app.isPackaged
+        ? path.join(process.env.NEMO_SPEECH_MODEL_DIR, SPEAKER_MODEL.file)
+        : path.resolve(".runtime/models", SPEAKER_MODEL.file)),
+    modelDir: process.env.NEMO_SPEECH_MODEL_DIR,
+  };
+}
 const defaults = () => ({
-  enginePath:
-    process.env.VOICES_ENGINE ||
-    (app.isPackaged
-      ? path.join(process.resourcesPath, "speech/bin/nemo-speech")
-      : path.resolve(".runtime/nemo-v3/bin/nemo-speech")),
-  modelPath:
-    process.env.VOICES_MODEL ||
-    (app.isPackaged
-      ? path.join(
-          process.resourcesPath,
-          "models/Nemotron-3-Diarization.q8_0.gguf",
-        )
-      : path.resolve(".runtime/models/Nemotron-3-Diarization.q8_0.gguf")),
+  enginePath: speechPaths().engine,
+  modelPath: speechPaths().speakerModel,
   language: "auto",
-  hermesPath: defaultHermes(),
   summaryLanguage: systemSummaryLanguage(),
+  // What a new recording hears: this computer's sound (the people in an online call, in any
+  // app) and the microphone, or the microphone alone.
+  recordSource: "computer",
 });
 // Default summary language: the Mac's preferred language when it is one we list.
 function systemSummaryLanguage() {
@@ -109,24 +258,87 @@ function systemSummaryLanguage() {
   );
 }
 async function settings() {
+  let saved = {};
   try {
-    return {
-      ...defaults(),
-      ...JSON.parse(
-        await fs.readFile(
-          path.join(app.getPath("userData"), "settings.json"),
-          "utf8",
-        ),
+    saved = JSON.parse(
+      await fs.readFile(
+        path.join(app.getPath("userData"), "settings.json"),
+        "utf8",
       ),
-    };
-  } catch {
-    return defaults();
-  }
+    );
+  } catch {}
+  const base = defaults();
+  // The engine and model are always the bundled ones (older versions let people choose).
+  const s = {
+    ...base,
+    ...saved,
+    enginePath: base.enginePath,
+    modelPath: base.modelPath,
+  };
+  // Which agent harnesses are installed is looked up each time, not saved.
+  return {
+    ...s,
+    agent: currentAgent(s),
+    agents: listAgents(s),
+    sshAvailable: !!sshProgram(),
+    voicesKey: readKey(sshKeyDirectory),
+  };
+}
+async function saveSettings(changes) {
+  const {
+    agents,
+    sshAvailable,
+    voicesKey,
+    enginePath,
+    modelPath,
+    ...next
+  } = {
+    ...(await settings()),
+    ...changes,
+  };
+  await atomicWrite(
+    path.join(app.getPath("userData"), "settings.json"),
+    JSON.stringify(next),
+  );
+  return settings();
 }
 async function atomicWrite(destination, data) {
   const temp = destination + "." + require("node:crypto").randomUUID() + ".tmp";
   await fs.writeFile(temp, data);
   await fs.rename(temp, destination);
+}
+// The agent chosen in Settings, checked to be there and runnable: on this computer, or on
+// the server set up in Settings (where the last check found it, or where the user said).
+async function readyAgent() {
+  const s = await settings();
+  const agent = AGENTS[s.agent];
+  if (s.agentRunsOn === "server") {
+    let server;
+    try {
+      server = cleanServer(s.agentServer);
+    } catch {
+      throw new Error("Set up the server your agents run on in Settings.");
+    }
+    const binary = serverAgentPath(s, s.agent);
+    if (!binary)
+      throw new Error(
+        `${agent.name} wasn't found on ${serverLabel(server)}. Check the connection in Settings, or enter where it is there.`,
+      );
+    return { s, agent, binary, server };
+  }
+  const binary = agentPath(s, s.agent);
+  if (!binary)
+    throw new Error(
+      agent.installable
+        ? `${agent.name} isn't installed yet. Click Install ${agent.name} in Settings.`
+        : `${agent.name} isn't installed on this computer. Choose it, or another agent, in Settings.`,
+    );
+  await fs.access(binary, 1).catch(() => {
+    throw new Error(
+      `${agent.name} wasn't found at ${binary}. Choose it in Settings.`,
+    );
+  });
+  return { s, agent, binary, server: null };
 }
 async function metadata(id) {
   return JSON.parse(await fs.readFile(file(id, "json"), "utf8"));
@@ -213,44 +425,6 @@ function runEngine(binary, args, timeoutMs = 30 * 60 * 1000) {
     });
   });
 }
-// Recognizes one piece as a batch of ~15-second utterances (one model load per batch) and
-// returns its words on the recording's timeline plus any languages the model reported.
-async function recognize(enginePath, source, chunk, args, directory) {
-  const utterances = await writeUtterances(source, chunk, directory);
-  const out = path.join(directory, "out");
-  await runEngine(enginePath, [
-    "transcribe",
-    directory,
-    ...args,
-    // Warm-up only helps live streaming latency; skipping it halves start-up for
-    // batch runs (Nemotron 3.5: 43 s → 22 s, identical output).
-    "--no-warmup",
-    "--format",
-    "json",
-    "--output-dir",
-    out,
-  ]);
-  const words = [],
-    languages = [];
-  for (const utterance of utterances) {
-    const result = await readJSON(path.join(out, `${utterance.name}.json`));
-    if (!Array.isArray(result.words))
-      throw new Error(
-        "The speech engine returned an unsupported transcript format. Update NeMo-Speech.cpp.",
-      );
-    languages.push(...(result.languages || []));
-    const offset = utterance.start / RATE;
-    for (const w of result.words)
-      words.push({
-        ...w,
-        start: Number(w.start) + offset,
-        end: Number(w.end) + offset,
-      });
-  }
-  return { words, languages };
-}
-const readJSON = async (target) =>
-  JSON.parse(await fs.readFile(target, "utf8"));
 function handle(name, fn) {
   ipcMain.handle(name, async (event, ...args) => {
     if (
@@ -260,6 +434,103 @@ function handle(name, fn) {
       throw new Error("Untrusted sender");
     return fn(...args);
   });
+}
+// Converts a media file on disk into a new recording. Returns null when no converter on
+// this computer can read it.
+async function addImported(sourcePath, title) {
+  const id = require("node:crypto").randomUUID();
+  const prepared = await importAudio(sourcePath, file(id, "wav"), {
+    ffmpegPath: ffmpegPath(),
+  });
+  if (!prepared) return null;
+  const reject = (message) =>
+    fs.rm(file(id, "wav"), { force: true }).then(() => {
+      throw new Error(message);
+    });
+  if (prepared.duration > 8 * 3600)
+    await reject(
+      "Please split recordings longer than eight hours before importing.",
+    );
+  if (prepared.duration < 0.2)
+    await reject("Record a little longer before saving.");
+  const item = {
+    id,
+    title: String(title || "Imported audio").slice(0, 200),
+    createdAt: new Date().toISOString(),
+    duration: prepared.duration,
+    peaks: prepared.peaks,
+    favorite: false,
+    deleted: false,
+    turns: [],
+    speakers: {},
+  };
+  await atomicWrite(file(id, "json"), JSON.stringify(item));
+  return item;
+}
+// A call Voices has joined: its window, and the audio captured from it so far, which the
+// main window records and sends here piece by piece so a long call never sits in memory
+// and survives a crash of the window.
+let call = null;
+const callFile = (id) => path.join(root(), `${validateId(id)}.call.webm`);
+// Sign-ins the user chose to keep for the call window live in this browser profile only.
+const SIGNED_IN = "persist:voices-calls";
+function openCall(link, service, signIn) {
+  const id = require("node:crypto").randomUUID();
+  const callWindow = new BrowserWindow({
+    width: 1100,
+    height: 760,
+    title: `Voices notetaker · ${service}`,
+    webPreferences: {
+      // A throwaway profile (a guest, nothing kept afterwards) unless the user asked to
+      // sign in, in which case one profile is kept for calls. Never the user's own browser.
+      partition: signIn ? SIGNED_IN : `call-${id}`,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+  const contents = callWindow.webContents;
+  // The notetaker only listens: no microphone, camera, screen, notifications or location.
+  contents.session.setPermissionRequestHandler((_c, _p, callback) =>
+    callback(false),
+  );
+  contents.session.setPermissionCheckHandler(() => false);
+  // Call services turn away browsers they do not recognise, so present as plain Chrome.
+  contents.setUserAgent(
+    contents
+      .getUserAgent()
+      .replace(/ (Electron|voices-recorder|Voices)\/\S+/g, ""),
+  );
+  // The user listens in their own call app; this window's sound is recorded, not played.
+  contents.setAudioMuted(true);
+  contents.setWindowOpenHandler(() => ({ action: "deny" }));
+  const stay = (event, target) => {
+    if (!allowedInCall(target, { allowLocal: !app.isPackaged, signIn }))
+      event.preventDefault();
+  };
+  contents.on("will-navigate", stay);
+  contents.on("will-redirect", stay);
+  call = {
+    id,
+    window: callWindow,
+    stream: require("node:fs").createWriteStream(callFile(id)),
+    bytes: 0,
+  };
+  callWindow.on("closed", () => {
+    if (call?.id !== id) return;
+    call.window = null;
+    win?.webContents.send("call:closed", id);
+  });
+  void callWindow.loadURL(link);
+  return id;
+}
+async function closeCall() {
+  const ended = call;
+  call = null;
+  if (!ended) return null;
+  ended.window?.destroy();
+  await new Promise((resolve) => ended.stream.end(resolve));
+  return ended;
 }
 app.whenReady().then(async () => {
   await fs.mkdir(root(), { recursive: true });
@@ -279,6 +550,36 @@ app.whenReady().then(async () => {
       sandbox: true,
     },
   });
+  win.webContents.on("did-finish-load", () => {
+    log("Window loaded");
+    log(`Transcription: ${speech.check().state}`);
+    setTimeout(() => finishStart("Started"), 10000);
+    if (stillFailing)
+      dialog.showMessageBox(win, {
+        type: "warning",
+        message: "Voices had trouble starting",
+        detail: `The last start didn't finish, even with the safest graphics settings. If it keeps happening, updating the graphics driver may help. Details are in ${logFile}`,
+      });
+  });
+  win.webContents.on("did-fail-load", (_event, code, description) =>
+    log(`Window failed to load: ${code} ${description}`),
+  );
+  win.webContents.on("render-process-gone", (_event, details) =>
+    log(`Window process ended: ${details.reason}, exit code ${details.exitCode}`),
+  );
+  app
+    .getGPUInfo("basic")
+    .then((info) =>
+      log(
+        `Graphics: ${(info.gpuDevice || [])
+          .map(
+            (g) =>
+              `${(g.vendorId || 0).toString(16)}:${(g.deviceId || 0).toString(16)} driver ${g.driverVersion || "unknown"}${g.active ? " (in use)" : ""}`,
+          )
+          .join(", ")}`,
+      ),
+    )
+    .catch(() => {});
   const trusted = (contents) => contents === win.webContents;
   // Microphone (never camera) and writing to the clipboard for the Copy buttons.
   // Reading the clipboard stays denied.
@@ -295,6 +596,24 @@ app.whenReady().then(async () => {
       trusted(contents) &&
       ["media", "clipboard-sanitized-write"].includes(permission),
   );
+  // The only thing the main window may capture is the sound of the call window it opened.
+  // (The picture comes with it because Chromium will not capture sound alone; the window
+  // drops it immediately.)
+  // While listening to this computer instead, it gets everything the computer plays.
+  session.defaultSession.setDisplayMediaRequestHandler((request, callback) => {
+    const frame = call?.window?.webContents.mainFrame;
+    if (request.frame !== win.webContents.mainFrame) callback({});
+    else if (frame) callback({ video: frame, audio: frame });
+    else if (call?.computer)
+      desktopCapturer
+        .getSources({
+          types: ["screen"],
+          thumbnailSize: { width: 0, height: 0 },
+        })
+        .then(([screen]) => callback({ video: screen, audio: "loopback" }))
+        .catch(() => callback({}));
+    else callback({});
+  });
   protocol.handle("voices-audio", async (request) => {
     try {
       const target = file(new URL(request.url).pathname.slice(1), "wav");
@@ -336,18 +655,20 @@ app.whenReady().then(async () => {
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", (event) => event.preventDefault());
   win.on("close", (event) => {
-    if (recording || busy) {
+    if (recording || busy || call) {
       const answer = dialog.showMessageBoxSync(win, {
         type: "warning",
         buttons: ["Keep Voices open", "Quit"],
         defaultId: 0,
         cancelId: 0,
-        message: recording
-          ? "A recording is in progress."
-          : "Transcription is in progress.",
-        detail: recording
-          ? "Stop and save your recording before quitting to keep it."
-          : "Quitting will cancel transcription. Your saved audio is safe.",
+        message:
+          recording || call
+            ? "A recording is in progress."
+            : "Transcription is in progress.",
+        detail:
+          recording || call
+            ? "Stop and save your recording before quitting to keep it."
+            : "Quitting will cancel transcription. Your saved audio is safe.",
       });
       if (answer === 0) event.preventDefault();
     }
@@ -378,38 +699,81 @@ app.whenReady().then(async () => {
     return item;
   });
   handle("recordings:import", async (sourcePath, title) => {
-    if (process.platform !== "darwin") return null;
     if (typeof sourcePath !== "string" || !path.isAbsolute(sourcePath))
       throw new Error("Invalid file");
     const stat = await fs.stat(sourcePath);
     if (!stat.isFile()) throw new Error("Invalid file");
-    if (stat.size > 2e9)
-      throw new Error("Please choose an audio file smaller than 2 GB.");
+    // Converters stream from disk, so only length matters (checked below). The cap just
+    // keeps a mistaken choice from filling the disk with converted audio.
+    if (stat.size > 50e9)
+      throw new Error("Please choose a file smaller than 50 GB.");
+    return addImported(sourcePath, title);
+  });
+  // Opens a call link in its own window. The main window then records that window's sound
+  // (see setDisplayMediaRequestHandler below) and sends it here with call:audio.
+  handle("call:join", async (input, signIn) => {
+    if (call || recording || busy)
+      throw new Error("Finish what Voices is doing before joining a call.");
+    const { url, service } = meetingLink(input, {
+      allowLocal: !app.isPackaged,
+    });
+    return { id: openCall(url, service, !!signIn), service };
+  });
+  // Records what this computer plays (the other people in an online call, in any app) and
+  // the microphone: a new recording, or a call the user is in. Nothing joins the call. The
+  // main window mixes the two and sends the result here with call:audio, so it goes to disk
+  // as it arrives. When macOS has refused this computer's sound, `computer` is false and
+  // the window records the microphone alone and says so.
+  handle("call:listen", async () => {
+    if (call || recording)
+      throw new Error("Finish what Voices is doing before recording.");
+    const computer = !(
+      process.platform === "darwin" &&
+      ["denied", "restricted"].includes(
+        systemPreferences.getMediaAccessStatus("screen"),
+      )
+    );
     const id = require("node:crypto").randomUUID();
-    const prepared = await importAudio(sourcePath, file(id, "wav"));
-    if (!prepared) return null;
-    const reject = (message) =>
-      fs.rm(file(id, "wav"), { force: true }).then(() => {
-        throw new Error(message);
-      });
-    if (prepared.duration > 8 * 3600)
-      await reject(
-        "Please split recordings longer than eight hours before importing.",
-      );
-    if (prepared.duration < 0.2)
-      await reject("Record a little longer before saving.");
-    const item = {
+    call = {
       id,
-      title: String(title || "Imported audio").slice(0, 200),
-      createdAt: new Date().toISOString(),
-      duration: prepared.duration,
-      peaks: prepared.peaks,
-      favorite: false,
-      deleted: false,
-      turns: [],
-      speakers: {},
+      window: null,
+      computer,
+      stream: require("node:fs").createWriteStream(callFile(id)),
+      bytes: 0,
     };
-    await atomicWrite(file(id, "json"), JSON.stringify(item));
+    return { id, service: "Call", computer };
+  });
+  // Signs the call window out of everything by clearing its kept profile.
+  handle("call:forget", () =>
+    session.fromPartition(SIGNED_IN).clearStorageData(),
+  );
+  handle("call:audio", async (id, bytes) => {
+    if (call?.id !== id) throw new Error("This call has ended.");
+    call.bytes += bytes.byteLength;
+    if (call.bytes > 4e9) throw new Error("This call recording is too large.");
+    await new Promise((resolve, reject) =>
+      call.stream.write(Buffer.from(bytes), (error) =>
+        error ? reject(error) : resolve(),
+      ),
+    );
+  });
+  // Leaves the call and turns what was captured into a recording. With `discard`, the
+  // captured audio is deleted instead.
+  handle("call:finish", async (id, title, discard) => {
+    if (call?.id !== id) throw new Error("This call has ended.");
+    const ended = await closeCall(),
+      captured = callFile(id);
+    if (discard || !ended.bytes) {
+      await fs.rm(captured, { force: true });
+      if (discard) return null;
+      throw new Error("No sound was captured from the call.");
+    }
+    const item = await addImported(captured, title);
+    if (!item)
+      throw new Error(
+        `The call was recorded, but FFmpeg is needed to convert it and was not found. The audio is kept at ${captured}.`,
+      );
+    await fs.rm(captured, { force: true });
     return item;
   });
   handle("recordings:update", async (id, changes) => {
@@ -482,99 +846,308 @@ app.whenReady().then(async () => {
   handle("settings:get", settings);
   handle("settings:language", async (language) => {
     if (!validLanguage(language)) throw new Error("Invalid language");
-    const next = { ...(await settings()), language };
-    await atomicWrite(
-      path.join(app.getPath("userData"), "settings.json"),
-      JSON.stringify(next),
-    );
-    return next;
+    return saveSettings({ language });
   });
   handle("settings:languages", () => LANGUAGES);
+  handle("settings:recordSource", async (recordSource) => {
+    if (!["computer", "microphone"].includes(recordSource))
+      throw new Error("Invalid source");
+    return saveSettings({ recordSource });
+  });
+  // Connected tools. The window sends a key once, when it is entered, and never gets it back.
+  handle("connections:list", () => connections.list());
+  handle("connections:save", (input) => connections.save(input));
+  handle("connections:remove", (id) => connections.remove(String(id)));
+  handle("connections:test", (id) => connections.test(String(id)));
   handle("settings:summaryLanguage", async (summaryLanguage) => {
     if (summaryLanguage !== "original" && !LANGUAGES.includes(summaryLanguage))
       throw new Error("Invalid language");
-    const next = { ...(await settings()), summaryLanguage };
-    await atomicWrite(
-      path.join(app.getPath("userData"), "settings.json"),
-      JSON.stringify(next),
-    );
-    return next;
+    return saveSettings({ summaryLanguage });
   });
-  // Speaker-aware summary by the user's Hermes agent. Only transcript text is sent,
-  // to whichever model Hermes is configured to use.
-  handle("summary:create", async (id) => {
-    if (summaryProcess) throw new Error("A summary is already being written.");
+  // Which harness writes notes; with `choose`, also pick its program by hand.
+  handle("settings:agent", async (agent, choose) => {
+    if (!(agent in AGENTS)) throw new Error("Invalid agent");
+    if (!choose) return saveSettings({ agent });
+    const result = await dialog.showOpenDialog(win, {
+      title: `Choose the ${AGENTS[agent].name} program`,
+      properties: ["openFile"],
+    });
+    if (result.canceled) return null;
     const s = await settings();
+    return saveSettings({
+      agent,
+      agentPaths: { ...s.agentPaths, [agent]: result.filePaths[0] },
+    });
+  });
+  // Kilo Code, installed by Voices for people without an agent (see tools.cjs).
+  let agentInstall = null;
+  handle("agents:install", async (id) => {
+    if (!AGENTS[id]?.installable) throw new Error("Voices can't install that agent.");
+    if (agentInstall) throw new Error(`${AGENTS[id].name} is already being installed.`);
+    const send = (state) => win?.webContents.send("agents:install", { id, ...state });
+    agentInstall = new AbortController();
+    try {
+      send({ state: "installing", done: 0, total: 0 });
+      const { program, version } = await installKilo({
+        directory: path.join(toolsDirectory, id),
+        signal: agentInstall.signal,
+        onProgress: (progress) => send({ state: "installing", ...progress }),
+      });
+      const s = await settings();
+      const next = await saveSettings({
+        agent: id,
+        agentPaths: { ...s.agentPaths, [id]: program },
+      });
+      send({ state: "installed", version });
+      log(`${AGENTS[id].name} ${version} installed`);
+      return next;
+    } catch (error) {
+      if (error.name === "AbortError") {
+        send({ state: "idle" });
+        throw new Error("Cancelled.");
+      }
+      const message = /fetch failed|ENOTFOUND|ECONNREFUSED|ETIMEDOUT|getaddrinfo/i.test(
+        `${error.message} ${error.cause?.code || ""}`,
+      )
+        ? "This computer seems to be offline."
+        : error.message;
+      send({ state: "failed", error: message });
+      throw new Error(message);
+    } finally {
+      agentInstall = null;
+    }
+  });
+  handle("agents:cancelInstall", () => agentInstall?.abort());
+  // Agents on a server over SSH (see remote.cjs). New server details forget what the last
+  // check found there; the window checks again right after saving.
+  handle("settings:agentServer", async (runsOn, input) => {
+    if (runsOn === "computer") return saveSettings({ agentRunsOn: "computer" });
+    if (runsOn !== "server") throw new Error("Invalid choice");
+    const s = await settings();
+    const server = cleanServer({
+      host: input?.host,
+      user: input?.user,
+      port: input?.port,
+      identityFile: s.agentServer?.identityFile,
+    });
+    const before = s.agentServer
+      ? cleanServer({ ...s.agentServer, identityFile: undefined })
+      : null;
+    const moved =
+      JSON.stringify({ ...server, identityFile: undefined }) !==
+      JSON.stringify(before);
+    return saveSettings({
+      agentRunsOn: "server",
+      agentServer: server,
+      ...(moved ? { serverFound: null, serverSystem: null, serverCheckedAt: null } : {}),
+    });
+  });
+  // The private key to use, chosen in a file dialog; `clear` goes back to the SSH agent and
+  // ~/.ssh/config. Only its location is saved.
+  handle("settings:agentServerKey", async (clear) => {
+    const s = await settings();
+    if (!s.agentServer?.host) throw new Error("Enter the server first.");
+    let identityFile = "";
+    if (!clear) {
+      const result = await dialog.showOpenDialog(win, {
+        title: "Choose your SSH private key",
+        defaultPath: path.join(require("node:os").homedir(), ".ssh"),
+        properties: ["openFile", "showHiddenFiles"],
+      });
+      if (result.canceled) return null;
+      identityFile = result.filePaths[0];
+      if (identityFile.endsWith(".pub"))
+        throw new Error(
+          "That is the public key. Choose the private key beside it (the same name without .pub).",
+        );
+    }
+    return saveSettings({
+      agentServer: cleanServer({ ...s.agentServer, identityFile }),
+    });
+  });
+  const agentCommands = () =>
+    Object.fromEntries(
+      Object.entries(AGENTS).map(([id, agent]) => [id, agent.commands]),
+    );
+  const saveCheck = (result) =>
+    saveSettings({
+      serverFound: result.found,
+      serverSystem: result.system,
+      serverCheckedAt: new Date().toISOString(),
+    });
+  handle("agents:checkServer", async () => {
+    const s = await settings();
+    return saveCheck(
+      await checkServer(cleanServer(s.agentServer), agentCommands()),
+    );
+  });
+  // Voices' own key (made once), for servers that take a pasted key, as many VPS dashboards
+  // do. With a server set up, Voices signs in with it from then on.
+  handle("agents:createKey", async () => {
+    const key = ensureKey(sshKeyDirectory);
+    const s = await settings();
+    return s.agentServer?.host
+      ? saveSettings({
+          agentServer: cleanServer({ ...s.agentServer, identityFile: key.path }),
+        })
+      : s;
+  });
+  // A password, once (see keysetup.cjs): Voices' key goes onto the server, the password is
+  // forgotten, and the check runs with the key.
+  handle("agents:passwordSetup", async (input) => {
+    const server = cleanServer({
+      host: input?.host,
+      user: input?.user,
+      port: input?.port,
+    });
+    if (!server.user)
+      throw new Error("Enter the user name too, such as root or ubuntu.");
+    const password = String(input?.password || "");
+    if (!password) throw new Error("Enter the password.");
+    const key = ensureKey(sshKeyDirectory);
+    await addKeyWithPassword(server, password, key.publicKey);
+    const withKey = { ...server, identityFile: key.path };
+    await saveSettings({
+      agentRunsOn: "server",
+      agentServer: withKey,
+      serverFound: null,
+      serverSystem: null,
+      serverCheckedAt: null,
+    });
+    let result;
+    try {
+      result = await checkServer(withKey, agentCommands());
+    } catch (error) {
+      throw new Error(
+        `Voices’ key was added to ${serverLabel(server)}, but signing in with it failed: ${error.message}`,
+      );
+    }
+    return saveCheck(result);
+  });
+  // Where an agent is on the server, when the check can't find it (empty clears it).
+  handle("settings:serverAgentPath", async (id, value) => {
+    if (!(id in AGENTS)) throw new Error("Invalid agent");
+    const text = String(value || "").trim();
+    if (text && !/^(\/|~\/)[^\0\r\n]{1,1000}$/.test(text))
+      throw new Error(
+        "Enter the full path on the server, such as /home/you/.local/bin/claude or ~/.local/bin/claude.",
+      );
+    const s = await settings();
+    const paths = { ...s.serverAgentPaths };
+    if (text) paths[id] = text;
+    else delete paths[id];
+    return saveSettings({ serverAgentPaths: paths });
+  });
+  // Speaker-aware notes (summary, minutes, action items…) written by the user's agent
+  // harness. Only transcript text is sent, to whichever model that harness is set up to use.
+  handle("summary:create", async (id, workflow = "summary", question = "") => {
+    if (summaryProcess) throw new Error("Your agent is already writing.");
+    if (!(workflow in WORKFLOWS)) throw new Error("Invalid workflow");
+    if (workflow === "ask" && !String(question).trim())
+      throw new Error("Type a question first.");
     const item = await metadata(id);
     if (!item.transcribed || !item.turns?.length)
-      throw new Error("Transcribe this recording before summarising it.");
-    await fs.access(s.hermesPath, 1).catch(() => {
-      throw new Error(
-        `Hermes wasn't found at ${s.hermesPath}. Choose it in Settings.`,
-      );
-    });
+      throw new Error("Transcribe this recording first.");
+    const { s, agent, binary, server } = await readyAgent();
     summaryCancelled = false;
     try {
-      const text = await runHermes(
-        s.hermesPath,
-        buildPrompt(item, s.summaryLanguage),
+      const text = await runAgent(
+        s.agent,
+        binary,
+        buildPrompt(item, s.summaryLanguage, workflow, question),
         path.join(
           app.getPath("userData"),
           "cache",
           `summary-${validateId(id)}`,
         ),
         (child) => (summaryProcess = child),
+        server,
       );
-      if (summaryCancelled) throw new Error("Summary cancelled.");
-      // Re-read so edits made while Hermes was working (names, title) are kept.
+      if (summaryCancelled) throw new Error("Cancelled.");
+      // Re-read so edits made while the agent was working (names, title) are kept.
       const latest = await metadata(id);
-      latest.summary = {
+      const note = {
         text,
         language: s.summaryLanguage,
         createdAt: new Date().toISOString(),
         speakers: item.speakers,
+        agent: agent.name,
+        ...(workflow === "ask"
+          ? { question: String(question).trim().slice(0, 2000) }
+          : {}),
       };
+      // The summary keeps its original place; other notes sit beside it by workflow.
+      if (workflow === "summary") latest.summary = note;
+      else latest.notes = { ...latest.notes, [workflow]: note };
       await atomicWrite(file(id, "json"), JSON.stringify(latest));
       return latest;
     } finally {
       summaryProcess = null;
     }
   });
+  // Names for the voices, as the conversation itself gives them (introductions, people
+  // addressed by name). Suggestions only: the window shows them and the user decides.
+  handle("speakers:infer", async (id) => {
+    if (summaryProcess) throw new Error("Your agent is already writing.");
+    const item = await metadata(id);
+    if (!item.transcribed || !item.turns?.length)
+      throw new Error("Transcribe this recording first.");
+    const { s, binary, server } = await readyAgent();
+    summaryCancelled = false;
+    try {
+      const text = await runAgent(
+        s.agent,
+        binary,
+        buildNamesPrompt(item),
+        path.join(app.getPath("userData"), "cache", `names-${validateId(id)}`),
+        (child) => (summaryProcess = child),
+        server,
+      );
+      if (summaryCancelled) throw new Error("Cancelled.");
+      return parseNames(text, item);
+    } finally {
+      summaryProcess = null;
+    }
+  });
+  // Odoo, for the Speakers tab (see odoosync.cjs).
+  const odoo = odooSync({
+    connections,
+    read: metadata,
+    change: async (id, edit) => {
+      const latest = await metadata(id);
+      edit(latest);
+      await atomicWrite(file(id, "json"), JSON.stringify(latest));
+      return latest;
+    },
+  });
+  handle("odoo:find", odoo.find);
+  handle("odoo:apply", odoo.apply);
+  handle("odoo:open", async (connectionId, contactId) =>
+    shell.openExternal(await odoo.address(connectionId, contactId)),
+  );
   handle("summary:cancel", () => {
     summaryCancelled = true;
     summaryProcess?.kill("SIGTERM");
-  });
-  handle("settings:pick", async (key) => {
-    if (!["enginePath", "modelPath", "hermesPath"].includes(key))
-      throw new Error("Invalid setting");
-    const result = await dialog.showOpenDialog(win, {
-      properties: ["openFile"],
-      ...(key === "modelPath"
-        ? { filters: [{ name: "GGUF model", extensions: ["gguf"] }] }
-        : {}),
-    });
-    if (result.canceled) return null;
-    const next = { ...(await settings()), [key]: result.filePaths[0] };
-    await atomicWrite(
-      path.join(app.getPath("userData"), "settings.json"),
-      JSON.stringify(next),
-    );
-    return next;
   });
   handle("engine:status", async () => {
     const s = await settings();
     try {
       await fs.access(s.enginePath, 1);
       await fs.access(s.modelPath);
-      return { ready: true };
+      return { ready: speech.check().state === "installed", speech: speech.state() };
     } catch {
-      return { ready: false };
+      return { ready: false, speech: speech.check() };
     }
   });
-  // Speech is recognized in ~5-minute pieces (Parakeet attends over its whole input, so one
-  // pass over hours of audio is what overheats the Mac). Text is sent to the window as each
-  // piece finishes, and finished pieces are cached so a cancelled run resumes where it stopped.
-  // Speakers are identified in one streaming pass so labels stay consistent across the file.
+  handle("speech:state", () => speech.check());
+  handle("speech:install", () => {
+    speech.install().then(
+      () => log("Transcription installed"),
+      (error) => log(`Installing transcription stopped: ${error.message}`),
+    );
+    return speech.state();
+  });
+  handle("speech:cancel", () => speech.stop());
   handle("engine:transcribe", async (id) => {
     if (busy) throw new Error("A transcription is already running.");
     busy = true;
@@ -587,115 +1160,27 @@ app.whenReady().then(async () => {
     };
     try {
       const s = await settings();
-      await fs.access(s.enginePath, 1).catch(() => {
+      if (speech.check().state !== "installed")
         throw new Error(
-          "Speech engine not found. Choose nemo-speech in Settings.",
+          "Transcription isn't installed yet. Click Install transcription first.",
         );
+      const result = await transcribeRecording({
+        source,
+        cache,
+        language: s.language,
+        modelPath: s.modelPath,
+        run: (args, timeout) => runEngine(s.enginePath, args, timeout),
+        coolDown,
+        isCancelled: () => cancelled,
+        report,
       });
-      await fs.access(s.modelPath).catch(() => {
-        throw new Error(
-          "Choose the Nemotron 3 Diarization GGUF model in Settings.",
-        );
-      });
-      await fs.mkdir(cache, { recursive: true });
-      const chunks = await planChunks(source);
-      // Automatic: identify the language once from 45 s of speech, then pass it
-      // explicitly to every piece (per-piece detection drops words and can flip languages).
-      let language = validLanguage(s.language) ? s.language : "auto";
-      const detected = language === "auto";
-      if (detected) {
-        const saved = path.join(cache, "language.json");
-        language = (await readJSON(saved).catch(() => null))?.language;
-        if (!language) {
-          await coolDown();
-          if (cancelled) throw new Error("Transcription cancelled.");
-          report({
-            message: "Detecting language…",
-            done: 0,
-            total: chunks.at(-1).end / RATE,
-          });
-          const first = chunks[0],
-            length = Math.min(45 * RATE, first.end - first.start),
-            start =
-              first.start + Math.floor((first.end - first.start - length) / 2);
-          const { languages } = await recognize(
-            s.enginePath,
-            source,
-            { start, end: start + length },
-            ["--model", "nemotron-3.5", "--language", "auto"],
-            path.join(cache, "piece"),
-          );
-          const votes = {};
-          for (const code of languages) votes[code] = (votes[code] || 0) + 1;
-          const winner = Object.keys(votes).sort(
-            (x, y) => votes[y] - votes[x],
-          )[0];
-          language = validLanguage(winner) ? winner : "auto";
-          await atomicWrite(saved, JSON.stringify({ language }));
-        }
-      }
-      const total = chunks.at(-1).end / RATE;
-      const words = [];
-      for (const chunk of chunks) {
-        await coolDown();
-        if (cancelled) throw new Error("Transcription cancelled.");
-        const saved = path.join(
-          cache,
-          `asr2-${language}-${chunk.start}-${chunk.end}.json`,
-        );
-        let piece = await readJSON(saved).catch(() => null);
-        if (!piece) {
-          report({ message: "Transcribing…", done: chunk.start / RATE, total });
-          piece = (
-            await recognize(
-              s.enginePath,
-              source,
-              chunk,
-              recognizer(language),
-              path.join(cache, "piece"),
-            )
-          ).words;
-          await atomicWrite(saved, JSON.stringify(piece));
-        }
-        words.push(...piece);
-        report({
-          message: "Transcribing…",
-          done: chunk.end / RATE,
-          total,
-          turns: normalizeTranscript({ words }, []),
-        });
-      }
-      await coolDown();
-      if (cancelled) throw new Error("Transcription cancelled.");
-      report({ message: "Identifying speakers…", done: total, total });
-      const rttm = await runEngine(
-        s.enginePath,
-        ["diarize", source, "--model", s.modelPath, "--format", "rttm"],
-        Math.max(30 * 60, total) * 1000,
-      );
-      const activity = parseRTTM(rttm);
-      const turns = normalizeTranscript({ words }, activity);
-      const item = await metadata(id);
-      item.turns = turns;
-      item.activity = activity;
-      item.transcribed = true;
-      item.language = language === "auto" ? undefined : language;
-      item.languageDetected = detected;
-      item.speakers = item.speakers || {};
-      for (const t of turns)
-        if (!item.speakers[t.speaker])
-          item.speakers[t.speaker] =
-            t.speaker === "overlap"
-              ? "Overlapping voices"
-              : t.speaker === "unknown"
-                ? "Unassigned"
-                : `Speaker ${t.speaker.replace("speaker_", "")}`;
+      // Re-read so edits made while the engine was working (title, names) are kept.
+      const item = applyTranscript(await metadata(id), result);
       await atomicWrite(file(id, "json"), JSON.stringify(item));
       await fs.rm(cache, { recursive: true, force: true });
       return item;
     } finally {
       busy = false;
-      await fs.rm(path.join(cache, "piece"), { recursive: true, force: true });
     }
   });
   handle("engine:cancel", stopEngine);
@@ -738,6 +1223,8 @@ app.whenReady().then(async () => {
 });
 app.on("window-all-closed", () => app.quit());
 app.on("before-quit", () => {
+  speech.stop();
+  call?.window?.destroy();
   stopEngine();
   summaryProcess?.kill("SIGTERM");
 });

@@ -46,3 +46,42 @@ test("rewrites afconvert-style WAV (with FLLR padding) to a 44-byte header and c
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+test("accepts the WAVE_FORMAT_EXTENSIBLE header afconvert writes for MP4 video", async () => {
+  const dir = fs.mkdtempSync(
+    path.join(process.env.TMPDIR || os.tmpdir(), "voices-"),
+  );
+  const samples = new Int16Array(1600).fill(1000);
+  const fmt = Buffer.alloc(48);
+  fmt.write("fmt ", 0);
+  fmt.writeUInt32LE(40, 4);
+  fmt.writeUInt16LE(0xfffe, 8);
+  fmt.writeUInt16LE(1, 10);
+  fmt.writeUInt32LE(16000, 12);
+  fmt.writeUInt32LE(32000, 16);
+  fmt.writeUInt16LE(2, 20);
+  fmt.writeUInt16LE(16, 22);
+  fmt.writeUInt16LE(22, 24);
+  fmt.writeUInt16LE(16, 26);
+  fmt.writeUInt32LE(4, 28);
+  // Sub-format GUID for PCM: 00000001-0000-0010-8000-00aa00389b71.
+  Buffer.from("0100000000001000800000aa00389b71", "hex").copy(fmt, 32);
+  const dataHead = Buffer.alloc(8);
+  dataHead.write("data", 0);
+  dataHead.writeUInt32LE(samples.byteLength, 4);
+  const riff = Buffer.alloc(12);
+  riff.write("RIFF", 0);
+  riff.write("WAVE", 8);
+  const source = path.join(dir, "in.wav"),
+    output = path.join(dir, "out.wav");
+  fs.writeFileSync(
+    source,
+    Buffer.concat([riff, fmt, dataHead, Buffer.from(samples.buffer)]),
+  );
+  try {
+    const { duration } = await canonicalize(source, output);
+    assert.equal(duration, 0.1);
+    assert.equal(fs.readFileSync(output).readUInt16LE(20), 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

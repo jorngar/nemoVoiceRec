@@ -35,9 +35,31 @@ import {
   Sparkles,
   Copy,
   FileDown,
+  Video,
 } from "lucide-react";
-import type { MenuAction, Progress, Recording, Settings, Turn } from "./types";
-import { api } from "./storage";
+import type {
+  SpeechSetup,
+  StreamState,
+  Unfinished,
+  AgentInstall,
+  Agent,
+  MenuAction,
+  Progress,
+  Recording,
+  RecordSource,
+  Settings,
+  Turn,
+  Workflow,
+} from "./types";
+import { api, HOSTED, PLACE } from "./storage";
+import { shareOptions, startAudio, support, watchSilence } from "./capture";
+import { CaptureGuide, guideNeeded } from "./CaptureGuide";
+import { AccountSettings, PeopleSettings } from "./People";
+import type { Person } from "./hosted";
+import { ConnectionsSettings } from "./Connections";
+import { AgentServerSettings, ServerAgentPath } from "./AgentServer";
+import { InstallAgent } from "./AgentInstall";
+import { SpeakersPanel } from "./SpeakersPanel";
 import { prepareAudio, clock } from "./audio";
 import { demo } from "./demo";
 import {
@@ -289,113 +311,216 @@ function Markdown({ text }: { text: string }) {
   flush();
   return <div className="markdown">{blocks}</div>;
 }
+const WORKFLOWS: { id: Workflow; label: string; write: string }[] = [
+  { id: "summary", label: "Summary", write: "Summarise" },
+  { id: "minutes", label: "Minutes", write: "Write minutes" },
+  { id: "actions", label: "Action items", write: "List action items" },
+  { id: "email", label: "Follow-up email", write: "Draft email" },
+  { id: "ask", label: "Ask a question", write: "Ask" },
+];
+const noteOf = (recording: Recording, workflow: Workflow) =>
+  workflow === "summary" ? recording.summary : recording.notes?.[workflow];
 const SummaryPanel = memo(function SummaryPanel({
   recording,
   running,
   otherRunning,
+  agent,
+  agents,
+  onAgent,
   languages,
   summaryLanguage,
   onLanguage,
-  onSummarize,
+  onWrite,
   onCancel,
   onCopy,
+  install,
+  onInstall,
+  onCancelInstall,
 }: {
+  install: AgentInstall | null;
+  onInstall: (id: string) => void;
+  onCancelInstall: () => void;
   recording: Recording;
-  running: boolean;
+  running: Workflow | null;
   otherRunning: boolean;
+  agent?: Agent;
+  agents: Agent[];
+  onAgent: (id: string) => void;
   languages: string[];
   summaryLanguage: string;
   onLanguage: (code: string) => void;
-  onSummarize: () => void;
+  onWrite: (workflow: Workflow, question: string) => void;
   onCancel: () => void;
-  onCopy: () => void;
+  onCopy: (text: string) => void;
 }) {
-  const summary = recording.summary;
+  const [workflow, setWorkflow] = useState<Workflow>("summary"),
+    [question, setQuestion] = useState("");
+  const flow = WORKFLOWS.find((w) => w.id === workflow)!;
+  const note = noteOf(recording, workflow);
   const available = !!api.summarize && !recording.demo;
+  const name = agent?.name || "your agent";
+  const asking = workflow === "ask";
+  const blocked =
+    !available ||
+    otherRunning ||
+    !!running ||
+    !agent?.path ||
+    (asking && !question.trim());
   const renamed =
-    summary &&
-    JSON.stringify(summary.speakers) !== JSON.stringify(recording.speakers);
-  const controls = (
-    <div className="summary-controls">
-      <label>
-        Summary in
-        <select
-          className="language-select"
-          value={summaryLanguage}
-          disabled={!available || running}
-          onChange={(e) => onLanguage(e.target.value)}
-        >
-          <option value="original">Same as the recording</option>
-          {languages
-            .map((code) => [code, languageName(code)])
-            .sort((a, b) => a[1].localeCompare(b[1]))
-            .map(([code, name]) => (
-              <option key={code} value={code}>
-                {name}
-              </option>
-            ))}
-        </select>
-      </label>
-      {running ? (
-        <button className="text-button" onClick={onCancel}>
-          Cancel
-        </button>
-      ) : (
-        <button
-          className="secondary-button"
-          disabled={!available || otherRunning}
-          onClick={onSummarize}
-        >
-          <Sparkles size={15} />
-          {summary ? "Summarise again" : "Summarise with Hermes"}
-        </button>
-      )}
-    </div>
-  );
+    note &&
+    JSON.stringify(note.speakers) !== JSON.stringify(recording.speakers);
   return (
     <div className="summary-panel">
       <div className="section-intro">
         <h2>The conversation, in short.</h2>
         <p>
-          Your Hermes agent writes a summary that keeps track of who said what,
-          and translates when needed. Only the transcript text is sent, to the
-          model Hermes is set up to use. Hermes gets no tools for this.
+          {name === "your agent" ? "Your own agent" : name} writes notes that
+          keep track of who said what, and translates when needed.{" "}
+          {agent?.server
+            ? `Only the transcript text is sent, over SSH to ${agent.server}, where ${name} runs with the model it is set up to use.`
+            : "Only the transcript text is sent, to the model it is set up to use."}{" "}
+          {agent?.limits}
         </p>
       </div>
-      {controls}
-      {running ? (
+      <div className="workflow-tabs" role="tablist" aria-label="Kind of note">
+        {WORKFLOWS.map((w) => (
+          <button
+            key={w.id}
+            role="tab"
+            aria-selected={workflow === w.id}
+            className={workflow === w.id ? "active" : ""}
+            onClick={() => setWorkflow(w.id)}
+          >
+            {w.label}
+            {noteOf(recording, w.id) && <span aria-label="written" />}
+          </button>
+        ))}
+      </div>
+      {asking && (
+        <form
+          className="ask-form"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!blocked) onWrite(workflow, question);
+          }}
+        >
+          <input
+            aria-label="Question about this recording"
+            placeholder="What did we decide about the launch date?"
+            value={question}
+            maxLength={2000}
+            disabled={!available || !!running}
+            onChange={(e) => setQuestion(e.target.value)}
+          />
+        </form>
+      )}
+      <div className="summary-controls">
+        {available && agents.length > 0 && (
+          <label>
+            Written by
+            <select
+              className="language-select agent-select"
+              value={agent?.id || ""}
+              disabled={!!running}
+              onChange={(e) => onAgent(e.target.value)}
+            >
+              {agents.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                  {a.path ? "" : " (not found)"}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+        <label>
+          Written in
+          <select
+            className="language-select"
+            value={summaryLanguage}
+            disabled={!available || !!running}
+            onChange={(e) => onLanguage(e.target.value)}
+          >
+            <option value="original">Same as the recording</option>
+            {languages
+              .map((code) => [code, languageName(code)])
+              .sort((a, b) => a[1].localeCompare(b[1]))
+              .map(([code, name]) => (
+                <option key={code} value={code}>
+                  {name}
+                </option>
+              ))}
+          </select>
+        </label>
+        {running === workflow ? (
+          <button className="text-button" onClick={onCancel}>
+            Cancel
+          </button>
+        ) : (
+          <button
+            className="secondary-button"
+            disabled={blocked}
+            onClick={() => onWrite(workflow, question)}
+          >
+            <Sparkles size={15} />
+            {note && !asking ? `${flow.write} again` : flow.write}
+            {agent ? ` with ${agent.name}` : ""}
+          </button>
+        )}
+      </div>
+      {running === workflow ? (
         <div className="summary-running">
           <LoaderCircle className="spin" size={18} />
-          Hermes is reading the transcript… long recordings can take a few
-          minutes.
+          {name === "your agent" ? "Your agent" : name} is reading the
+          transcript… long recordings can take a few minutes.
         </div>
-      ) : summary ? (
+      ) : note ? (
         <>
           <div className="summary-meta">
             <span>
-              {summary.language === "original"
+              {note.language === "original"
                 ? "In the recording's language"
-                : languageName(summary.language)}{" "}
-              · {new Date(summary.createdAt).toLocaleString()}
+                : languageName(note.language)}{" "}
+              · {new Date(note.createdAt).toLocaleString()}
+              {note.agent ? ` · ${note.agent}` : ""}
             </span>
-            <button className="text-button" onClick={onCopy}>
+            <button className="text-button" onClick={() => onCopy(note.text)}>
               <Copy size={13} /> Copy
             </button>
           </div>
           {renamed && (
             <p className="subtle-note">
-              Speaker names changed after this summary. Summarise again to use
-              the new names.
+              Speaker names changed after this was written. Write it again to
+              use the new names.
             </p>
           )}
-          <Markdown text={summary.text} />
+          {note.question && <p className="asked">{note.question}</p>}
+          <Markdown text={note.text} />
         </>
+      ) : !available ? (
+        <p className="subtle-note">
+          Notes are written by your own agent (Hermes, Claude Code, Codex,
+          Antigravity or Codewhale) in the desktop app.
+        </p>
       ) : (
-        !available && (
+        !agent?.path &&
+        (agent?.installable ? (
+          <InstallAgent
+            agent={agent}
+            install={install}
+            onInstall={() => onInstall(agent.id)}
+            onCancel={onCancelInstall}
+          />
+        ) : (
           <p className="subtle-note">
-            Summaries use your local Hermes agent in the desktop app.
+            {agent?.name || "An agent"}{" "}
+            {agent?.server
+              ? `wasn’t found on ${agent.server}. Check the connection in Settings, or enter where it is there.`
+              : HOSTED
+                ? "isn’t installed on the server yet. Ask your administrator."
+                : "isn’t installed on this computer. Choose another agent above, or point Voices to its program in Settings."}
           </p>
-        )
+        ))
       )}
     </div>
   );
@@ -480,6 +605,67 @@ function RecordingMenu({
     </div>
   );
 }
+const megabytes = (bytes: number) => `${Math.round(bytes / 1048576)} MB`;
+// What Settings says about transcription.
+function speechStatus(speech: SpeechSetup | null) {
+  if (!window.voices && !HOSTED) return "Transcription runs in the desktop app.";
+  if (HOSTED && !api.installSpeech && speech?.state === "missing")
+    return "Transcription isn’t installed on the server yet. Ask your administrator.";
+  if (!speech || speech.state === "checking") return "Checking transcription…";
+  if (speech.state === "missing")
+    return "Transcription isn’t installed yet: it needs NVIDIA’s speech engine and models, a one-time 1.5 GB download.";
+  if (speech.state === "installing")
+    return speech.verifying
+      ? `Installing transcription (${speech.step} of ${speech.steps}): checking ${speech.name}…`
+      : `Installing transcription (${speech.step} of ${speech.steps}): ${percent(speech)}%`;
+  if (speech.state === "failed")
+    return `Installing transcription didn’t finish. ${speech.error}`;
+  return "Transcription is ready";
+}
+const percent = (s: { done: number; total: number }) =>
+  s.total ? Math.floor((100 * s.done) / s.total) : 0;
+// While transcription installs, or when installing it didn't finish.
+function SpeechBanner({
+  speech,
+  onRetry,
+  onCancel,
+}: {
+  speech: SpeechSetup | null;
+  onRetry: () => void;
+  onCancel: () => void;
+}) {
+  if (speech?.state === "installing")
+    return (
+      <div className="setup-banner" role="status">
+        <LoaderCircle className="spin" size={14} />
+        <div>
+          <span>
+            {speech.verifying
+              ? `Installing transcription (${speech.step} of ${speech.steps}): checking ${speech.name}…`
+              : `Installing transcription (${speech.step} of ${speech.steps}): downloading ${speech.name}, ${percent(speech)}% of ${megabytes(speech.total)}.`}{" "}
+            You can record meanwhile.
+          </span>
+          {/* A fresh bar for each step, so it doesn't slide back from the last one. */}
+          <div className="setup-bar" key={speech.step}>
+            <i style={{ width: `${percent(speech)}%` }} />
+          </div>
+        </div>
+        <button className="text-button" onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    );
+  if (speech?.state === "failed")
+    return (
+      <div className="setup-banner failed" role="alert">
+        <span>Installing transcription didn’t finish. {speech.error}</span>
+        <button className="text-button" onClick={onRetry}>
+          Try again
+        </button>
+      </div>
+    );
+  return null;
+}
 // Text appears piece by piece while transcribing; speakers are attached at the end.
 function TranscribingView({
   progress,
@@ -501,14 +687,18 @@ function TranscribingView({
         <LoaderCircle className="spin" size={16} />
         <div>
           <strong>
-            {progress?.message || "Starting local transcription…"}
+            {progress?.message || "Starting transcription…"}
           </strong>
           <span>
             {progress?.started && <Elapsed since={progress.started} />}
             {progress?.total
               ? `${clock(progress.done || 0)} of ${clock(progress.total)} · `
               : ""}
-            Runs quietly in the background and pauses if your Mac gets warm.
+            {HOSTED
+              ? "Runs on your Voices server, so you can close this tab. "
+              : PLACE === "this Mac"
+                ? "Runs quietly in the background and pauses if your Mac gets warm. "
+                : "Runs quietly in the background. "}
             Finished parts are kept if you cancel.
           </span>
           <div className="transcribing-bar">
@@ -533,7 +723,8 @@ function TranscribingView({
     </div>
   );
 }
-export default function App() {
+// `person`: who is signed in, on the web version with a server.
+export default function App({ person }: { person?: Person } = {}) {
   const [items, setItems] = useState<Recording[]>([]),
     [selected, setSelected] = useState<string | null>(null),
     [folder, setFolder] = useState("all"),
@@ -542,7 +733,9 @@ export default function App() {
     [settingsOpen, setSettingsOpen] = useState(false),
     [settings, setSettings] = useState<Settings | null>(null),
     [languages, setLanguages] = useState<string[]>([]),
-    [engineReady, setEngineReady] = useState(false);
+    [engineReady, setEngineReady] = useState(false),
+    [speech, setSpeech] = useState<SpeechSetup | null>(null),
+    [agentInstall, setAgentInstall] = useState<AgentInstall | null>(null);
   const [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState<string | null>(null),
@@ -561,7 +754,10 @@ export default function App() {
     [transcriptSearch, setTranscriptSearch] = useState(""),
     [exportOpen, setExportOpen] = useState(false),
     [renaming, setRenaming] = useState(false),
-    [summarizing, setSummarizing] = useState<string | null>(null),
+    [summarizing, setSummarizing] = useState<{
+      id: string;
+      workflow: Workflow;
+    } | null>(null),
     [menu, setMenu] = useState<{
       recording: Recording;
       x: number;
@@ -574,7 +770,30 @@ export default function App() {
     audioContext = useRef<AudioContext | null>(null),
     frame = useRef(0),
     chunks = useRef<Blob[]>([]),
-    captureRef = useRef(capture);
+    captureRef = useRef(capture),
+    // The call being recorded, and the chain of writes that keeps its audio in order.
+    callRef = useRef<{ id: string; saved: Promise<void> } | null>(null),
+    shareAgain = useRef<(() => Promise<void>) | null>(null),
+    // The mix of this computer's sound and the microphone, while recording.
+    mixerRef = useRef<AudioContext | null>(null);
+  // The web version: the guide before sharing, sound that is no longer shared, pieces
+  // waiting for the connection, and recordings that were interrupted.
+  const [guide, setGuide] = useState<"New recording" | "Call" | null>(null),
+    [shareLost, setShareLost] = useState(false),
+    // The browser stopped the mix and wouldn't start it again by itself.
+    [mixStopped, setMixStopped] = useState(false),
+    [late, setLate] = useState<StreamState>({ late: false }),
+    [unfinished, setUnfinished] = useState<Unfinished[]>([]);
+  const [callOpen, setCallOpen] = useState(false),
+    [callLink, setCallLink] = useState(""),
+    [callSignIn, setCallSignIn] = useState(false),
+    // What the current recording hears, whether it goes to disk as it arrives (so it can
+    // run for eight hours instead of one), and whether it is the notetaker window's call.
+    [listening, setListening] = useState<{
+      heard: string;
+      disk: boolean;
+      notetaker: boolean;
+    } | null>(null);
   const active = showDemo ? demo : items.find((r) => r.id === selected);
   const activeRef = useRef(active);
   activeRef.current = active;
@@ -607,11 +826,46 @@ export default function App() {
         setSelected(r.find((i) => !i.deleted)?.id || null);
       })
       .catch((e) => setError(e.message));
-    api.status().then((s) => setEngineReady(s.ready));
+    api.status().then((s) => {
+      setEngineReady(s.ready);
+      if (s.speech) setSpeech(s.speech);
+    });
+    // Needed before the first recording: it says what a new recording hears.
+    api
+      .settings()
+      .then(setSettings)
+      .catch(() => {});
     return api.onProgress((update) =>
       setProgress((previous) => ({ ...previous, ...update })),
     );
   }, []);
+  useEffect(
+    () =>
+      api.onSpeechState?.((state) => {
+        setSpeech(state);
+        setEngineReady(state.state === "installed");
+      }),
+    [],
+  );
+  useEffect(() => api.onStreamState?.(setLate), []);
+  useEffect(() => {
+    void api.unfinished?.().then(setUnfinished, () => {});
+    // A transcription that was already going on when this page was opened.
+    void api.transcribing?.().then(
+      (id) => {
+        if (id) void transcribeRecording(id);
+      },
+      () => {},
+    );
+  }, []);
+  const installSpeech = () => void api.installSpeech?.().then(setSpeech);
+  useEffect(() => api.onAgentInstall?.(setAgentInstall), []);
+  const installAgent = (id: string) =>
+    void api
+      .installAgent?.(id)
+      .then(setSettings)
+      .catch(() => {});
+  const cancelAgentInstall = () => void api.cancelAgentInstall?.();
   useEffect(() => {
     captureRef.current = capture;
     if (capture !== "recording") return;
@@ -619,11 +873,24 @@ export default function App() {
     return () => clearInterval(interval);
   }, [capture]);
   useEffect(() => {
-    if (elapsed >= 3590 && capture !== "idle") {
+    // Microphone-only recordings are held in memory until saved; the rest go to disk.
+    const disk = !!listening?.disk;
+    const limit = disk ? 8 * 3600 - 10 : 3590;
+    if (elapsed >= limit && capture !== "idle") {
       media.current?.stop();
-      setNotice("One-hour limit reached. Your recording is being saved.");
+      setNotice(
+        `${disk ? "Eight" : "One"}-hour limit reached. Your recording is being saved.`,
+      );
     }
-  }, [elapsed, capture]);
+  }, [elapsed, capture, listening]);
+  useEffect(
+    () =>
+      api.onCallClosed?.((id) => {
+        if (callRef.current?.id === id && media.current?.state !== "inactive")
+          media.current?.stop();
+      }),
+    [],
+  );
   useEffect(() => {
     const guard = (e: BeforeUnloadEvent) => {
       if (captureRef.current !== "idle") {
@@ -701,11 +968,6 @@ export default function App() {
     if (api.languages && !languages.length) setLanguages(await api.languages());
     setSettingsOpen(true);
   }
-  async function pick(key: string) {
-    const s = await api.pickSetting(key);
-    if (s) setSettings(s);
-    setEngineReady((await api.status()).ready);
-  }
   async function saveBlob(blob: Blob, title: string) {
     setSaving(true);
     try {
@@ -723,8 +985,18 @@ export default function App() {
         turns: [],
         speakers: {},
       };
-      await api.save(item, prepared.buffer);
-      added(item);
+      // The desktop app receives the audio in one message, which limits its size; the web
+      // version stores the Blob as it is.
+      if (window.voices && prepared.audio.size > 150e6)
+        throw new Error(
+          "This recording is too long to convert inside the window (about 75 minutes is the most). Install FFmpeg, or convert the file to M4A or WAV, and import it again.",
+        );
+      added(
+        await api.save(
+          item,
+          window.voices ? await prepared.audio.arrayBuffer() : prepared.audio,
+        ),
+      );
     } catch (e) {
       setError(`Could not save audio: ${e instanceof Error ? e.message : e}`);
     } finally {
@@ -735,7 +1007,7 @@ export default function App() {
     setItems((prev) => [item, ...prev]);
     choose(item.id);
     setFolder("all");
-    setNotice("Recording saved on this device");
+    setNotice(`Recording saved on ${PLACE}`);
   }
   // The desktop app converts imports on disk; the in-renderer decoder is only a fallback.
   async function importFile(file: File) {
@@ -745,7 +1017,7 @@ export default function App() {
       try {
         const item = await api.importFile(file, title);
         if (item) return added(item);
-        // null: afconvert can't read this format, so decode it in the window instead.
+        // null: no converter on this computer can read the file, so decode it in the window.
       } catch (e) {
         return setError(
           `Could not save audio: ${e instanceof Error ? e.message : e}`,
@@ -754,45 +1026,235 @@ export default function App() {
         setSaving(false);
       }
     }
-    if (file.size > 150e6)
-      return setError("Please choose an audio file smaller than 150 MB.");
     await saveBlob(file, title);
   }
-  async function startRecording() {
+  // What "New recording" hears. The desktop app records this computer's sound with the
+  // microphone unless the user chose the microphone alone; the browser asks each time which
+  // tab or screen to share, so there the microphone alone is the default.
+  const recordSource: RecordSource =
+    settings?.recordSource || (window.voices ? "computer" : "microphone");
+  // Starts recording. "computer": what this computer plays (everyone in an online call, in
+  // any app) mixed with the microphone, so remote voices are kept even on headphones.
+  // "microphone": the microphone alone. A link: joins that call in Voices' own window and
+  // records the window. In the desktop app, all but microphone-only recordings are written to
+  // disk as they arrive. If one of the two sources of a "computer" recording can't be heard,
+  // recording goes on with the other and the banner says what is missing.
+  async function startRecording(
+    how: RecordSource | { link: string },
+    name = "New recording",
+  ) {
     setError("");
-    try {
-      audioRef.current?.pause();
+    let call: { id: string; service: string; computer?: boolean } | null = null;
+    // Everything opened here, so it can all be closed when recording ends or fails.
+    const sources: MediaStream[] = [];
+    let mixer: AudioContext | null = null;
+    let quiet = () => {};
+    const release = () => {
+      quiet();
+      shareAgain.current = null;
+      mixerRef.current = null;
+      setShareLost(false);
+      setMixStopped(false);
+      sources.forEach((s) => s.getTracks().forEach((t) => t.stop()));
+      void mixer?.close();
+    };
+    const reason = (e: unknown) => (e instanceof Error ? e.message : String(e));
+    const microphone = async () => {
       if (!(await api.microphone()))
         throw new Error(
           "Microphone access is off. Enable it for Voices in System Settings → Privacy & Security → Microphone.",
         );
-      const input = await navigator.mediaDevices.getUserMedia({
+      const mic = await navigator.mediaDevices.getUserMedia({
         audio: { echoCancellation: true, noiseSuppression: true },
         video: false,
       });
+      sources.push(mic);
+      return mic;
+    };
+    // The desktop app decides what is captured (setDisplayMediaRequestHandler in the main
+    // process); a browser asks the user, who picks the tab or screen with the call.
+    const played = async () => {
+      const display = await navigator.mediaDevices.getDisplayMedia(
+        window.voices
+          ? { audio: true, video: true }
+          : shareOptions(support().reach),
+      );
+      sources.push(display);
+      display.getVideoTracks().forEach((t) => t.stop());
+      if (!display.getAudioTracks().length)
+        throw new Error(
+          window.voices
+            ? "Voices could not capture the call's sound."
+            : "no sound was shared",
+        );
+      // "Stop sharing" in the browser, or closing the shared tab, ends the sound here while
+      // the recording goes on.
+      display.getAudioTracks()[0].addEventListener("ended", () => {
+        if (captureRef.current === "idle") return;
+        setShareLost(true);
+        setError("");
+      });
+      return new MediaStream(display.getAudioTracks());
+    };
+    const mac = /Mac/.test(navigator.userAgent);
+    const computerMissing = (detail: string) =>
+      `This computer’s sound isn’t being recorded (${detail}), so people in an online call may be missing. ${
+        !window.voices
+          ? support().reach === "everything"
+            ? "To hear them, stop and start again, choose Entire screen and turn on “Also share system audio”."
+            : "To hear them, stop and start again, choose the tab with the call and turn on “Also share tab audio”."
+          : mac
+            ? "Allow Voices in System Settings → Privacy & Security → Screen & System Audio Recording, then open Voices again."
+            : "Check that sound is playing on this computer."
+      }`;
+    let warning = "";
+    try {
+      audioRef.current?.pause();
+      let input: MediaStream, heard: string;
+      setShareLost(false);
+      if (how === "computer") {
+        if (window.voices && api.listenToCall) call = await api.listenToCall();
+        const parts: MediaStream[] = [],
+          problems: string[] = [];
+        let mine = false;
+        if (call?.computer === false)
+          problems.push(computerMissing("permission is off"));
+        else
+          try {
+            parts.push(await played());
+          } catch (e) {
+            problems.push(computerMissing(reason(e)));
+          }
+        try {
+          parts.push(await microphone());
+          mine = true;
+        } catch (e) {
+          problems.push(`Your microphone isn’t being recorded: ${reason(e)}`);
+        }
+        if (!parts.length) throw new Error(problems.join(" "));
+        const context = (mixer = new AudioContext());
+        // A browser may start it paused, which would record silence.
+        if (!(await startAudio(context)))
+          throw new Error(
+            window.voices
+              ? "Voices couldn’t start its sound processing, so nothing would be recorded. Try again; if it keeps happening, restart Voices."
+              : "Your browser didn’t start its sound processing, so nothing would be recorded. Try again; if it keeps happening, close other busy tabs or apps, or restart the browser.",
+          );
+        mixerRef.current = context;
+        // If the browser stops the mix while recording (its audio system restarting, say),
+        // start it again; if it won't, the banner asks for a click, which lets it.
+        context.addEventListener("statechange", () => {
+          if (captureRef.current === "idle" || context.state === "closed") return;
+          if (context.state === "running") return setMixStopped(false);
+          void startAudio(context, 3000).then((running) => {
+            if (!running && mixerRef.current === context) setMixStopped(true);
+          });
+        });
+        const mixed = context.createMediaStreamDestination();
+        for (const part of parts)
+          context.createMediaStreamSource(part).connect(mixed);
+        input = mixed.stream;
+        if (!window.voices) {
+          // Shares again into the same recording, after sharing stopped or went wrong.
+          shareAgain.current = async () => {
+            const again = await played();
+            context.createMediaStreamSource(again).connect(mixed);
+            setShareLost(false);
+            setError("");
+            setListening((l) => l && { ...l, heard: "THIS COMPUTER AND YOUR MICROPHONE" });
+          };
+          if (parts.length === 2 || !mine)
+            quiet = watchSilence(context, parts[0], () => {
+              // A stopped mix hears nothing either; that has its own banner.
+              if (captureRef.current !== "idle" && context.state === "running")
+                setError(
+                  support().reach === "everything"
+                    ? "Voices hasn’t heard anything from this computer yet. If people are talking, check that “Also share system audio” was on, and on a Mac that your browser is allowed under Screen & System Audio Recording."
+                    : "Voices hasn’t heard anything from the shared tab yet. If people are talking, you may have shared another tab.",
+                );
+            });
+          if (parts.length === 1 && mine) setShareLost(true);
+        }
+        heard =
+          parts.length === 2
+            ? "THIS COMPUTER AND YOUR MICROPHONE"
+            : mine
+              ? "YOUR MICROPHONE"
+              : "THIS COMPUTER";
+        warning = problems.join(" ");
+      } else if (typeof how === "object") {
+        if (!api.joinCall) throw new Error("Calls need the desktop app.");
+        call = await api.joinCall(how.link, callSignIn);
+        input = await played();
+        heard = "THE CALL";
+      } else {
+        input = await microphone();
+        heard = "YOUR MICROPHONE";
+      }
+      // The web version sends every recording to its server as it happens. Asked for only
+      // now: a browser lets a page ask what to share just after a click, not later.
+      if (!window.voices && api.listenToCall) call = await api.listenToCall();
       stream.current = input;
-      const recorder = new MediaRecorder(input);
+      // Speech needs far less than the browser's default, and this has to go up the line.
+      const recorder = new MediaRecorder(
+        input,
+        HOSTED ? { audioBitsPerSecond: 64000 } : undefined,
+      );
       media.current = recorder;
       chunks.current = [];
+      const joined = call && { ...call, saved: Promise.resolve() };
+      callRef.current = joined;
+      setListening({
+        heard,
+        disk: !!joined,
+        notetaker: typeof how === "object",
+      });
       recorder.ondataavailable = (e) => {
-        if (e.data.size) chunks.current.push(e.data);
+        if (!e.data.size) return;
+        if (!joined) return void chunks.current.push(e.data);
+        joined.saved = joined.saved
+          .then(async () =>
+            api.callAudio!(joined.id, await e.data.arrayBuffer()),
+          )
+          .catch((error) => {
+            if (recorder.state === "inactive") return;
+            setError(`Could not save the recording: ${error.message}`);
+            recorder.stop();
+          });
       };
       recorder.onerror = () => {
         setError(
-          "The microphone stopped unexpectedly. Saving the audio captured so far.",
+          `Recording stopped unexpectedly. Saving the audio captured so far.`,
         );
         if (recorder.state !== "inactive") recorder.stop();
       };
       recorder.onstop = () => {
-        input.getTracks().forEach((t) => t.stop());
+        release();
         cancelAnimationFrame(frame.current);
         void audioContext.current?.close();
         setCapture("idle");
+        setListening(null);
         void api.recording(false);
-        void saveBlob(
-          new Blob(chunks.current, { type: recorder.mimeType }),
-          `New recording ${new Date().toLocaleDateString(undefined, { month: "short", day: "numeric" })}`,
-        );
+        const day = new Date().toLocaleDateString(undefined, {
+          month: "short",
+          day: "numeric",
+        });
+        const title =
+          typeof how === "object" && joined
+            ? `${joined.service} call ${day}`
+            : `${name} ${day}`;
+        if (!joined)
+          return void saveBlob(
+            new Blob(chunks.current, { type: recorder.mimeType }),
+            title,
+          );
+        callRef.current = null;
+        setSaving(true);
+        joined.saved
+          .then(() => api.finishCall!(joined.id, title))
+          .then((item) => item && added(item))
+          .catch((e) => setError(`Could not save the recording: ${e.message}`))
+          .finally(() => setSaving(false));
       };
       const context = new AudioContext();
       audioContext.current = context;
@@ -818,9 +1280,52 @@ export default function App() {
       setCapture("recording");
       await api.recording(true);
       recorder.start(1000);
+      if (warning) setError(warning);
     } catch (e) {
-      stream.current?.getTracks().forEach((t) => t.stop());
+      release();
+      if (call) void api.finishCall?.(call.id, "", true).catch(() => {});
+      callRef.current = null;
+      setListening(null);
       setCapture("idle");
+      setError(reason(e));
+    }
+  }
+  // "New recording". A browser asks what to share, so the first times a guide says what to
+  // choose there; the desktop app just starts.
+  function record() {
+    if (recordSource === "computer" && !window.voices && guideNeeded())
+      setGuide("New recording");
+    else void startRecording(recordSource);
+  }
+  async function keepUnfinished(item: Unfinished, keep: boolean) {
+    setUnfinished((all) => all.filter((u) => u.id !== item.id));
+    try {
+      const day = new Date(item.startedAt).toLocaleDateString(undefined, {
+        month: "short",
+        day: "numeric",
+      });
+      const saved = await api.finishCall!(
+        item.id,
+        `Interrupted recording ${day}`,
+        !keep,
+      );
+      if (saved) added(saved);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  }
+  async function removeForever(recording: Recording) {
+    if (
+      !confirm(
+        `Delete “${recording.title}” forever? Its audio, transcript and notes are erased from the server. This can’t be undone.`,
+      )
+    )
+      return;
+    try {
+      await api.remove!(recording.id);
+      setItems((prev) => prev.filter((r) => r.id !== recording.id));
+      setSelected(null);
+    } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
   }
@@ -834,13 +1339,14 @@ export default function App() {
     }
   }
   async function transcribe() {
-    if (!active || active.demo) return;
-    const id = active.id;
+    if (active && !active.demo) await transcribeRecording(active.id);
+  }
+  async function transcribeRecording(id: string) {
     setError("");
     setBusy(id);
     setProgress({
       id,
-      message: "Starting local transcription…",
+      message: "Starting transcription…",
       started: Date.now(),
     });
     try {
@@ -867,19 +1373,29 @@ export default function App() {
       setError(`Could not play recording: ${e}`);
     }
   }
-  async function summarize() {
+  async function writeNote(workflow: Workflow, question: string) {
     if (!active || !api.summarize) return;
     const id = active.id;
     setError("");
-    setSummarizing(id);
+    setSummarizing({ id, workflow });
     try {
-      const result = await api.summarize(id);
+      const result = await api.summarize(id, workflow, question);
       setItems((prev) => prev.map((r) => (r.id === id ? result : r)));
-      setNotice("Summary ready");
+      setNotice(
+        `${WORKFLOWS.find((w) => w.id === workflow)!.label.replace("Ask a question", "Answer")} ready`,
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setSummarizing(null);
+    }
+  }
+  async function chooseAgent(id: string) {
+    try {
+      const next = await api.setAgent?.(id);
+      if (next) setSettings(next);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
     }
   }
   async function chooseSummaryLanguage(code: string) {
@@ -956,6 +1472,7 @@ export default function App() {
       }),
     [],
   );
+  const currentAgent = settings?.agents?.find((a) => a.id === settings.agent);
   const speakers = useMemo(
     () =>
       active
@@ -1069,7 +1586,11 @@ export default function App() {
           </button>
           <span className="local-label">
             <span />
-            On this Mac
+            {HOSTED
+              ? "On your server"
+              : window.voices
+                ? `On ${PLACE}`
+                : "In this browser"}
           </span>
         </div>
       </aside>
@@ -1096,9 +1617,18 @@ export default function App() {
               <Upload size={15} /> Import audio
             </button>
             <span className="toolbar-divider" />
+            {(api.joinCall || HOSTED) && (
+              <button
+                className="text-button"
+                onClick={() => (HOSTED ? setGuide("Call") : setCallOpen(true))}
+                disabled={saving || capture !== "idle" || !!busy}
+              >
+                <Video size={15} /> Record a call
+              </button>
+            )}
             <button
               className="record-top"
-              onClick={startRecording}
+              onClick={record}
               disabled={capture !== "idle" || saving}
             >
               <span /> New recording
@@ -1113,12 +1643,86 @@ export default function App() {
             </button>
           </div>
         )}
+        {late.late && (
+          <div className="setup-banner failed" role="alert">
+            <span>
+              {late.signedOut
+                ? "You were signed out. "
+                : "The connection to the server is down. "}
+              Keep this tab open: your recording goes on here and is sent as soon
+              as it can be.
+            </span>
+          </div>
+        )}
+        {capture !== "idle" && mixStopped && (
+          <div className="setup-banner failed" role="alert">
+            <span>
+              {window.voices ? "Voices" : "The browser"} paused the sound
+              processing, so nothing is being recorded right now.
+            </span>
+            <button
+              className="text-button"
+              onClick={() =>
+                void mixerRef.current
+                  ?.resume()
+                  .then(() => setMixStopped(false))
+                  .catch(() => {})
+              }
+            >
+              Continue
+            </button>
+          </div>
+        )}
+        {capture !== "idle" && shareLost && (
+          <div className="setup-banner failed" role="alert">
+            <span>
+              This computer’s sound isn’t being recorded, only your microphone.
+            </span>
+            <button
+              className="text-button"
+              onClick={() =>
+                void shareAgain.current?.().catch((e) =>
+                  setError(
+                    `This computer’s sound still isn’t recorded: ${e instanceof Error ? e.message : e}`,
+                  ),
+                )
+              }
+            >
+              Share it
+            </button>
+          </div>
+        )}
+        {capture === "idle" &&
+          unfinished.map((u) => (
+            <div className="setup-banner" role="status" key={u.id}>
+              <span>
+                A recording from{" "}
+                {new Date(u.startedAt).toLocaleString(undefined, {
+                  dateStyle: "medium",
+                  timeStyle: "short",
+                })}{" "}
+                was interrupted after about{" "}
+                {Math.max(1, Math.round((u.heardAt - u.startedAt) / 60000))} min.
+              </span>
+              <button className="text-button" onClick={() => keepUnfinished(u, true)}>
+                Save it
+              </button>
+              <button className="text-button" onClick={() => keepUnfinished(u, false)}>
+                Discard
+              </button>
+            </div>
+          ))}
+        <SpeechBanner
+          speech={speech}
+          onRetry={installSpeech}
+          onCancel={() => void api.cancelSpeechInstall?.()}
+        />
         {capture !== "idle" ? (
           <section className="capture-view">
             <div className="eyebrow">
               {capture === "paused"
                 ? "RECORDING PAUSED"
-                : "LISTENING TO YOUR MICROPHONE"}
+                : `LISTENING TO ${listening?.heard || "YOUR MICROPHONE"}`}
             </div>
             <h1>Stay in the conversation.</h1>
             <p>We’ll keep the words for you.</p>
@@ -1150,12 +1754,15 @@ export default function App() {
                 className="primary-button"
                 onClick={() => media.current?.stop()}
               >
-                <Square size={13} fill="currentColor" /> Stop & save
+                <Square size={13} fill="currentColor" />{" "}
+                {listening?.notetaker ? "Leave & save" : "Stop & save"}
               </button>
             </div>
             <div className="privacy-note">
-              <ShieldCheck size={14} /> Audio stays on your Mac. Transcribe when
-              you’re ready.
+              <ShieldCheck size={14} />{" "}
+              {HOSTED
+                ? "Sent to your Voices server as you speak, so a closed tab loses only the last moments."
+                : `Audio stays ${window.voices ? `on ${PLACE}` : "in this browser"}. Transcribe when you’re ready.`}
             </div>
           </section>
         ) : saving ? (
@@ -1180,7 +1787,10 @@ export default function App() {
               <br />
               Record a moment. Find the words. Follow every speaker.
             </p>
-            <button className="large-record" onClick={startRecording}>
+            <button
+              className="large-record"
+              onClick={record}
+            >
               <span /> Start a recording
             </button>
             <button className="demo-button" onClick={() => setShowDemo(true)}>
@@ -1194,7 +1804,8 @@ export default function App() {
                 <Users size={15} /> Distinct speakers
               </span>
               <span>
-                <ShieldCheck size={15} /> Locally processed
+                <ShieldCheck size={15} />{" "}
+                {HOSTED ? "On your own server" : "Locally processed"}
               </span>
             </div>
           </section>
@@ -1308,6 +1919,15 @@ export default function App() {
                       <Trash2 size={17} />
                     )}
                   </button>
+                  {active.deleted && api.remove && (
+                    <button
+                      className="text-button"
+                      disabled={busy === active.id}
+                      onClick={() => removeForever(active)}
+                    >
+                      Delete forever
+                    </button>
+                  )}
                 </div>
               </div>
               <div className="recording-details">
@@ -1337,7 +1957,7 @@ export default function App() {
                 <span>
                   {active.demo
                     ? "Preview only · no audio"
-                    : "Saved on this Mac"}
+                    : `Saved ${PLACE === "this browser" ? "in" : "on"} ${PLACE}`}
                 </span>
               </div>
             </section>
@@ -1486,93 +2106,67 @@ export default function App() {
                   </p>
                   <button
                     className="secondary-button"
-                    onClick={engineReady ? transcribe : openSettings}
-                    disabled={!!busy}
+                    onClick={
+                      engineReady
+                        ? transcribe
+                        : api.installSpeech
+                          ? installSpeech
+                          : openSettings
+                    }
+                    disabled={!!busy || speech?.state === "installing"}
                   >
                     <AudioLines size={16} />
                     {engineReady
                       ? "Transcribe recording"
-                      : "Set up transcription"}
+                      : speech?.state === "installing"
+                        ? "Installing transcription…"
+                        : api.installSpeech
+                          ? "Install transcription"
+                          : "Set up transcription"}
                   </button>
-                  <small>Powered by NVIDIA Nemotron · Up to 8 speakers</small>
+                  <small>
+                    Powered by NVIDIA Nemotron · Up to 8 speakers
+                    {!engineReady && api.installSpeech
+                      ? " · A one-time 1.5 GB download"
+                      : ""}
+                  </small>
                 </div>
               ) : tab === "summary" ? (
                 <SummaryPanel
                   recording={active}
-                  running={summarizing === active.id}
-                  otherRunning={!!summarizing && summarizing !== active.id}
+                  key={active.id}
+                  running={
+                    summarizing?.id === active.id ? summarizing.workflow : null
+                  }
+                  otherRunning={!!summarizing && summarizing.id !== active.id}
+                  agent={currentAgent}
+                  agents={settings?.agents || []}
+                  onAgent={chooseAgent}
+                  install={agentInstall}
+                  onInstall={installAgent}
+                  onCancelInstall={cancelAgentInstall}
                   languages={languages}
                   summaryLanguage={settings?.summaryLanguage || "en-US"}
                   onLanguage={chooseSummaryLanguage}
-                  onSummarize={summarize}
+                  onWrite={writeNote}
                   onCancel={() => void api.cancelSummary?.()}
-                  onCopy={() =>
-                    void navigator.clipboard
-                      .writeText(active.summary?.text || "")
-                      .then(() => setNotice("Summary copied"))
-                  }
+                  onCopy={(text) => void copyText(text, "Copied")}
                 />
               ) : tab === "speakers" ? (
-                <div className="speakers-panel">
-                  <div className="section-intro">
-                    <h2>Put a name to each voice.</h2>
-                    <p>
-                      Names apply throughout this recording. Select a name to
-                      edit it.
-                    </p>
-                  </div>
-                  {speakers.map((s, i) => {
-                    const duration = active.turns
-                      .filter((t) => t.speaker === s)
-                      .reduce((a, t) => a + t.end - t.start, 0);
-                    return (
-                      <div className="speaker-row" key={s}>
-                        <span
-                          className="avatar"
-                          style={{
-                            color: speakerColor(s),
-                            background: `${speakerColor(s)}15`,
-                          }}
-                        >
-                          {i + 1}
-                        </span>
-                        <div>
-                          <input
-                            aria-label={`Name for speaker ${i + 1}`}
-                            key={`${active.id}-${s}`}
-                            defaultValue={active.speakers[s]}
-                            disabled={active.demo}
-                            onBlur={(e) =>
-                              patch({
-                                speakers: {
-                                  ...active.speakers,
-                                  [s]:
-                                    e.target.value.trim() || `Speaker ${i + 1}`,
-                                },
-                              })
-                            }
-                          />
-                          <small>
-                            Speaker {i + 1} · {clock(duration)} of attributed
-                            speech
-                          </small>
-                        </div>
-                        <div className="speaker-duration">
-                          <i
-                            style={{
-                              width: `${Math.min(100, (duration / active.duration) * 100)}%`,
-                              background: speakerColor(s),
-                            }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                  <p className="subtle-note">
-                    Speaker labels distinguish voices within this recording.
-                    Names are added by you.
-                  </p>
-                </div>
+                <SpeakersPanel
+                  key={active.id}
+                  recording={active}
+                  agent={currentAgent}
+                  refresh={settingsOpen}
+                  onRename={(names) => void patch({ speakers: names })}
+                  onRecording={(next) =>
+                    setItems((prev) =>
+                      prev.map((r) => (r.id === next.id ? next : r)),
+                    )
+                  }
+                  onError={setError}
+                  onNotice={setNotice}
+                />
               ) : (
                 <>
                   <div className="speaker-filter">
@@ -1632,7 +2226,9 @@ export default function App() {
                 <ShieldCheck size={13} />{" "}
                 {active.demo
                   ? "Illustrative transcript · explore without recording"
-                  : "Your audio stays on this device"}
+                  : HOSTED
+                    ? "Your audio stays on your Voices server"
+                    : "Your audio stays on this device"}
               </span>
               {active.demo ? (
                 <button onClick={() => setShowDemo(false)}>
@@ -1652,7 +2248,7 @@ export default function App() {
       <input
         ref={fileRef}
         type="file"
-        accept="audio/*,.m4a,.wav,.mp3,.webm"
+        accept="audio/*,video/*,.m4a,.wav,.mp3,.aac,.flac,.ogg,.opus,.wma,.webm,.mp4,.mov,.mkv"
         hidden
         onChange={(e) => {
           const file = e.target.files?.[0];
@@ -1682,6 +2278,132 @@ export default function App() {
           {notice}
         </div>
       )}
+      {guide && (
+        <CaptureGuide
+          onClose={() => setGuide(null)}
+          onShare={() => {
+            setGuide(null);
+            void startRecording("computer", guide);
+          }}
+          onMicrophone={() => {
+            setGuide(null);
+            void startRecording("microphone", guide);
+          }}
+        />
+      )}
+      {callOpen && (
+        <div className="settings-overlay" onClick={() => setCallOpen(false)}>
+          <form
+            className="settings-panel"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Record a call"
+            onClick={(e) => e.stopPropagation()}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") setCallOpen(false);
+            }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              setCallOpen(false);
+              void startRecording({ link: callLink });
+              setCallLink("");
+            }}
+          >
+            <div className="settings-heading">
+              <h2>Record a call.</h2>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="Close"
+                onClick={() => setCallOpen(false)}
+              >
+                <X size={19} />
+              </button>
+            </div>
+            <div className="setting-field">
+              <label>A call you are in on this computer</label>
+              <p>
+                Voices records what this computer plays (everyone else) and your
+                microphone (you), in any call app. Nothing joins the call. Use
+                headphones so the others are not picked up twice.
+              </p>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => {
+                  setCallOpen(false);
+                  void startRecording("computer", "Call");
+                }}
+              >
+                Record this computer’s call
+              </button>
+            </div>
+            <div className="setting-field">
+              <label>Or send a notetaker to a call you are not in</label>
+              <p>
+                Voices opens the call in its own window, without your microphone
+                or camera, and records what it hears. Join in that window
+                yourself: call services turn away notetakers that join
+                automatically.
+              </p>
+            </div>
+            <div className="setting-field">
+              <label htmlFor="call-link">Call link</label>
+              <p>Google Meet, Zoom or Microsoft Teams.</p>
+              <input
+                id="call-link"
+                className="call-link"
+                autoFocus
+                required
+                placeholder="https://meet.google.com/abc-defg-hij"
+                value={callLink}
+                onChange={(e) => setCallLink(e.target.value)}
+              />
+            </div>
+            <div className="setting-field">
+              <label className="check-row">
+                <input
+                  type="checkbox"
+                  checked={callSignIn}
+                  onChange={(e) => setCallSignIn(e.target.checked)}
+                />
+                Sign in to the call service
+              </label>
+              <p>
+                Off: the notetaker joins as a guest under a name you type, such
+                as “Voices notetaker”, and nothing is kept afterwards. On: you
+                can sign in inside that window (for calls that refuse guests)
+                and stay signed in there for next time. Your password goes to
+                the service, not to Voices.{" "}
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() =>
+                    void api
+                      .forgetCallSignIns?.()
+                      .then(() => setNotice("Signed out of call services"))
+                  }
+                >
+                  Sign out everywhere
+                </button>
+              </p>
+            </div>
+            <div className="settings-note">
+              <ShieldCheck size={18} />
+              <p>
+                Tell everyone the call is being recorded, and get their
+                agreement where the law asks for it.
+              </p>
+            </div>
+            <button
+              className="secondary-button settings-done"
+              disabled={!callLink.trim()}
+            >
+              Join and record
+            </button>
+          </form>
+        </div>
+      )}
       {settingsOpen && (
         <div
           className="settings-overlay"
@@ -1709,14 +2431,62 @@ export default function App() {
               </button>
             </div>
             <p className="settings-description">
-              Recording works right away. Local transcription uses NVIDIA’s
-              speech runtime and Nemotron 3 Diarization.
+              {HOSTED
+                ? "Recordings are sent to your Voices server as they happen. They are kept and transcribed there, with NVIDIA’s speech engine, and no other company hears them."
+                : "Recording works right away. Transcription runs on this device with NVIDIA’s speech engine and models, which Voices downloads once when you install transcription (about 1.5 GB)."}
             </p>
-            <div className="engine-status">
+            <div className="engine-status" role="status">
               <span className={engineReady ? "ready-dot" : "plain-dot"} />
-              {engineReady
-                ? "Local engine and model found"
-                : "Finish setting up local transcription"}
+              {speechStatus(speech)}
+              {api.installSpeech &&
+                (speech?.state === "missing" || speech?.state === "failed") && (
+                  <button className="text-button" onClick={installSpeech}>
+                    {speech.state === "failed"
+                      ? "Try again"
+                      : "Install transcription"}
+                  </button>
+                )}
+              {speech?.state === "installing" && (
+                <button
+                  className="text-button"
+                  onClick={() => void api.cancelSpeechInstall?.()}
+                >
+                  Cancel
+                </button>
+              )}
+            </div>
+            <div className="setting-field">
+              <label htmlFor="source-setting">New recordings hear</label>
+              <p>
+                {recordSource === "computer"
+                  ? `Everything this computer plays, such as the other people in an online call in any app, plus your microphone. Use headphones so they aren’t recorded twice; other sounds the computer plays are recorded too.${window.voices ? "" : " Your browser asks which tab or screen to share each time: choose the one with the call and share its audio."}`
+                  : "Only your microphone. People in an online call are recorded only if your microphone hears them from the speakers."}
+                {!window.voices && support().reach === "none"
+                  ? " This browser can’t share the computer’s sound. Use Chrome or Edge on a computer, or the Voices desktop app, to record online calls."
+                  : !window.voices && support().reach === "tab"
+                    ? " On this computer, the browser can share the sound of one tab; calls in the Zoom or Teams app need the Voices desktop app."
+                    : ""}
+              </p>
+              <select
+                id="source-setting"
+                className="language-select"
+                value={recordSource}
+                disabled={
+                  !api.setRecordSource ||
+                  (!window.voices && support().reach === "none")
+                }
+                onChange={async (e) => {
+                  const next = await api.setRecordSource?.(
+                    e.target.value as RecordSource,
+                  );
+                  if (next) setSettings(next);
+                }}
+              >
+                <option value="computer">
+                  This computer and your microphone
+                </option>
+                <option value="microphone">Your microphone only</option>
+              </select>
             </div>
             <div className="setting-field">
               <label htmlFor="language-setting">Spoken language</label>
@@ -1745,51 +2515,83 @@ export default function App() {
                   ))}
               </select>
             </div>
+            {api.setAgentServer && (
+              <AgentServerSettings settings={settings} onSettings={setSettings} />
+            )}
             <div className="setting-field">
-              <label>Hermes agent (for summaries)</label>
-              <p>{settings?.hermesPath || "Available in the desktop app"}</p>
-              <button
-                className="secondary-button"
-                onClick={() => pick("hermesPath")}
-                disabled={!window.voices}
-              >
-                Choose hermes <ChevronDown size={13} />
-              </button>
-            </div>
-            <div className="setting-field">
-              <label>Speech runtime</label>
-              <p>{settings?.enginePath}</p>
-              <button
-                className="secondary-button"
-                onClick={() => pick("enginePath")}
-                disabled={!window.voices}
-              >
-                Choose nemo-speech <ChevronDown size={13} />
-              </button>
-            </div>
-            <div className="setting-field">
-              <label>Nemotron 3 Diarization model</label>
+              <label htmlFor="agent-setting">
+                Agent for summaries and notes
+              </label>
               <p>
-                {settings?.modelPath ||
-                  "Choose Nemotron-3-Diarization.q8_0.gguf"}
+                {HOSTED
+                  ? `Voices hands the transcript text to an agent on the server${api.setAgent ? ", the same for everyone." : ", chosen by your administrator."}`
+                  : "Voices hands the transcript text to an agent you already use."}
+                {HOSTED
+                  ? currentAgent && !currentAgent.path
+                    ? ` ${currentAgent.name} isn’t installed there yet.`
+                    : ""
+                  : currentAgent
+                  ? currentAgent.server
+                    ? ` On ${currentAgent.server}: ${currentAgent.path || `${currentAgent.name} wasn’t found there.`}`
+                    : ` ${currentAgent.path || `${currentAgent.name} was not found on this computer.`}`
+                  : " Available in the desktop app."}
               </p>
-              <button
-                className="secondary-button"
-                onClick={() => pick("modelPath")}
-                disabled={!window.voices}
+              <select
+                id="agent-setting"
+                className="language-select"
+                value={settings?.agent || ""}
+                disabled={!api.setAgent}
+                onChange={async (e) => {
+                  const next = await api.setAgent?.(e.target.value);
+                  if (next) setSettings(next);
+                }}
               >
-                Choose GGUF model <ChevronDown size={13} />
-              </button>
+                {settings?.agents?.map((agent) => (
+                  <option key={agent.id} value={agent.id}>
+                    {agent.name}
+                    {agent.path ? "" : " (not found)"}
+                  </option>
+                ))}
+              </select>
+              {currentAgent && <p>{currentAgent.limits}</p>}
+              {currentAgent?.installable && !currentAgent.path ? (
+                <InstallAgent
+                  agent={currentAgent}
+                  install={agentInstall}
+                  onInstall={() => installAgent(currentAgent.id)}
+                  onCancel={cancelAgentInstall}
+                />
+              ) : currentAgent?.server ? (
+                <ServerAgentPath
+                  key={`${currentAgent.id}-${currentAgent.server}`}
+                  agent={currentAgent}
+                  typed={settings?.serverAgentPaths?.[currentAgent.id]}
+                  onSettings={setSettings}
+                />
+              ) : HOSTED ? null : (
+                <button
+                  className="secondary-button"
+                  onClick={async () => {
+                    const next = await api.setAgent?.(settings!.agent!, true);
+                    if (next) setSettings(next);
+                  }}
+                  disabled={!api.setAgent || !settings?.agent}
+                >
+                  Choose program <ChevronDown size={13} />
+                </button>
+              )}
             </div>
+            <ConnectionsSettings />
+            {person && <AccountSettings person={person} />}
+            {person?.admin && <PeopleSettings person={person} />}
             <div className="settings-note">
               <ShieldCheck size={18} />
               <p>
-                Audio is processed on this device. Parakeet speech recognition
-                downloads its model on first use. Speaker names are assigned by
-                you.
+                Audio is processed on {HOSTED ? "your Voices server" : "this device"}.
+                Speaker names are assigned by you.
               </p>
             </div>
-            {!window.voices && (
+            {!window.voices && !HOSTED && (
               <p className="subtle-note">
                 You’re in the browser preview. Open the Electron app to use
                 local transcription.

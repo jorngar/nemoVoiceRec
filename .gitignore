@@ -6,6 +6,7 @@ node_modules/
 # Note: build/ is NOT ignored — it holds the app icon electron-builder packages.
 dist/
 dist-web/
+dist-hosted/
 dist-ssr/
 release/
 out/
@@ -93,3 +94,6 @@ Thumbs.db
 # ── Local agent state ───────────────────────────────────────────
 .claude/settings.local.json
 .claude/worktrees/
+
+# ── Generated launch videos (/brag) ─────────────────────────────
+brag-output*/

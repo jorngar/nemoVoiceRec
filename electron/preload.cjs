@@ -11,6 +11,17 @@ contextBridge.exposeInMainWorld("voices", {
       ? ipcRenderer.invoke("recordings:import", filePath, title)
       : Promise.resolve(null);
   },
+  joinCall: (link, signIn) => ipcRenderer.invoke("call:join", link, signIn),
+  listenToCall: () => ipcRenderer.invoke("call:listen"),
+  forgetCallSignIns: () => ipcRenderer.invoke("call:forget"),
+  callAudio: (id, bytes) => ipcRenderer.invoke("call:audio", id, bytes),
+  finishCall: (id, title, discard) =>
+    ipcRenderer.invoke("call:finish", id, title, discard),
+  onCallClosed: (fn) => {
+    const handler = (_event, id) => fn(id);
+    ipcRenderer.on("call:closed", handler);
+    return () => ipcRenderer.removeListener("call:closed", handler);
+  },
   export: (id, kind, data) =>
     ipcRenderer.invoke("recordings:export", id, kind, data),
   showMenu: (id) => ipcRenderer.invoke("recordings:menu", id),
@@ -20,14 +31,53 @@ contextBridge.exposeInMainWorld("voices", {
     return () => ipcRenderer.removeListener("recordings:menu-action", handler);
   },
   settings: () => ipcRenderer.invoke("settings:get"),
-  pickSetting: (key) => ipcRenderer.invoke("settings:pick", key),
   setLanguage: (language) => ipcRenderer.invoke("settings:language", language),
   languages: () => ipcRenderer.invoke("settings:languages"),
   setSummaryLanguage: (language) =>
     ipcRenderer.invoke("settings:summaryLanguage", language),
-  summarize: (id) => ipcRenderer.invoke("summary:create", id),
+  setAgent: (agent, choose) =>
+    ipcRenderer.invoke("settings:agent", agent, choose),
+  setAgentServer: (runsOn, server) =>
+    ipcRenderer.invoke("settings:agentServer", runsOn, server),
+  chooseServerKey: (clear) => ipcRenderer.invoke("settings:agentServerKey", clear),
+  checkAgentServer: () => ipcRenderer.invoke("agents:checkServer"),
+  installAgent: (id) => ipcRenderer.invoke("agents:install", id),
+  cancelAgentInstall: () => ipcRenderer.invoke("agents:cancelInstall"),
+  onAgentInstall: (fn) => {
+    const handler = (_event, state) => fn(state);
+    ipcRenderer.on("agents:install", handler);
+    return () => ipcRenderer.removeListener("agents:install", handler);
+  },
+  createServerKey: () => ipcRenderer.invoke("agents:createKey"),
+  setupServerWithPassword: (input) =>
+    ipcRenderer.invoke("agents:passwordSetup", input),
+  setServerAgentPath: (id, value) =>
+    ipcRenderer.invoke("settings:serverAgentPath", id, value),
+  setRecordSource: (source) =>
+    ipcRenderer.invoke("settings:recordSource", source),
+  connections: () => ipcRenderer.invoke("connections:list"),
+  saveConnection: (input) => ipcRenderer.invoke("connections:save", input),
+  removeConnection: (id) => ipcRenderer.invoke("connections:remove", id),
+  testConnection: (id) => ipcRenderer.invoke("connections:test", id),
+  summarize: (id, workflow, question) =>
+    ipcRenderer.invoke("summary:create", id, workflow, question),
   cancelSummary: () => ipcRenderer.invoke("summary:cancel"),
+  inferSpeakers: (id) => ipcRenderer.invoke("speakers:infer", id),
+  odooFind: (connectionId, names) =>
+    ipcRenderer.invoke("odoo:find", connectionId, names),
+  odooApply: (connectionId, recordingId, steps) =>
+    ipcRenderer.invoke("odoo:apply", connectionId, recordingId, steps),
+  odooOpen: (connectionId, contactId) =>
+    ipcRenderer.invoke("odoo:open", connectionId, contactId),
   status: () => ipcRenderer.invoke("engine:status"),
+  speechState: () => ipcRenderer.invoke("speech:state"),
+  installSpeech: () => ipcRenderer.invoke("speech:install"),
+  cancelSpeechInstall: () => ipcRenderer.invoke("speech:cancel"),
+  onSpeechState: (fn) => {
+    const handler = (_event, state) => fn(state);
+    ipcRenderer.on("speech:state", handler);
+    return () => ipcRenderer.removeListener("speech:state", handler);
+  },
   transcribe: (id) => ipcRenderer.invoke("engine:transcribe", id),
   cancel: () => ipcRenderer.invoke("engine:cancel"),
   recording: (value) => ipcRenderer.invoke("recording:state", value),

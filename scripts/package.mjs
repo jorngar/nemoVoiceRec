@@ -12,7 +12,7 @@ if (existsSync(".env.local"))
   }
 
 const targets = {
-  "--mac": ["--mac", "dir"],
+  "--mac": ["--mac", "dmg"],
   "--win": ["--win", "nsis", "--x64", "--arm64"],
   "--win-dir": ["--win", "dir", "--x64"],
 };
@@ -21,7 +21,16 @@ if (!target) {
   console.error(`Usage: node scripts/package.mjs ${Object.keys(targets).join("|")}`);
   process.exit(1);
 }
-const result = spawnSync("npx", ["electron-builder", ...target], {
+// Without a Developer ID certificate (CSC_LINK or CSC_NAME), electron-builder skips signing
+// and leaves only the linker's signature on the main binary, which macOS reports as a
+// damaged app once downloaded. Sign the whole bundle ad hoc instead, without the hardened
+// runtime (that is only needed for notarization): people then get "Apple could not verify"
+// and can open it from System Settings → Privacy & Security.
+const adHoc =
+  process.argv[2] === "--mac" && !process.env.CSC_LINK && !process.env.CSC_NAME
+    ? ["-c.mac.identity=-", "-c.mac.hardenedRuntime=false"]
+    : [];
+const result = spawnSync("npx", ["electron-builder", ...target, ...adHoc], {
   stdio: "inherit",
   shell: process.platform === "win32",
 });

@@ -1,0 +1,6 @@
+# HTTPS for Voices: Caddy gets and renews the certificate for the domain by itself.
+{$VOICES_DOMAIN} {
+	header Strict-Transport-Security "max-age=31536000"
+	encode zstd gzip
+	reverse_proxy voices:8080
+}
