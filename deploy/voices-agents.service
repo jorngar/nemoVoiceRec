@@ -1,0 +1,55 @@
+# Lends Voices, in its container, the agents installed on this machine (server/agents-host.cjs).
+#   install -d -m 0711 /var/lib/voices-agents
+#   cp voices-agents.service /etc/systemd/system/ && systemctl daemon-reload
+#   systemctl enable --now voices-agents
+[Unit]
+Description=Agents for Voices (Claude Code, Hermes)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# root is who the agents are installed for here. Claude Code has a sign-in of its own for
+# Voices and can't see root's (TemporaryFileSystem). To sign it in, either
+#   CLAUDE_CONFIG_DIR=/var/lib/voices-claude claude auth login
+# or put ANTHROPIC_API_KEY=... in /etc/voices-agents.env (chmod 600) and restart this.
+Environment=CLAUDE_CONFIG_DIR=/var/lib/voices-claude
+EnvironmentFile=-/etc/voices-agents.env
+StateDirectory=voices-claude
+StateDirectoryMode=0700
+Environment=HOME=/root VOICES_AGENTS_SOCKET=/var/lib/voices-agents/agents.sock VOICES_AGENTS=claude,hermes
+WorkingDirectory=/
+# Hermes runs sessions in a gateway it keeps in the background, one per home. With a home of
+# its own here, that gateway is inside this service's limits too and apart from the one you
+# use yourself. It is in memory, so transcripts in Hermes' history are gone with a restart.
+# The model and key are yours, read when the service starts.
+Environment=HERMES_HOME=/run/voices-hermes
+RuntimeDirectory=voices-hermes
+RuntimeDirectoryMode=0700
+ExecStartPre=/bin/cp /root/.hermes/config.yaml /root/.hermes/.env /run/voices-hermes/
+# What it downloads (500 MB) stays on disk.
+CacheDirectory=voices-hermes/cache voices-hermes/installs
+CacheDirectoryMode=0700
+ExecStartPre=/bin/ln -s /var/cache/voices-hermes/cache /var/cache/voices-hermes/installs /run/voices-hermes/
+ExecStart=/usr/bin/node /root/dckv/nemoVoiceRec/server/agents-host.cjs
+Restart=always
+RestartSec=3
+# The agents get no tools. Should one find a way around that, it still can't change the
+# system or see what is secret here.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/voices-agents
+# Of /root, only the programs: not its sign-ins, keys or other projects.
+TemporaryFileSystem=/root:ro
+BindReadOnlyPaths=/root/dckv/nemoVoiceRec/server /root/dckv/nemoVoiceRec/electron -/root/dckv/nemoVoiceRec/node_modules /root/.local /root/.hermes
+InaccessiblePaths=-/etc/voices-agents.env -/var/lib/docker -/var/lib/postgresql -/var/lib/odoo -/etc/odoo -/etc/letsencrypt -/var/vmail -/run/docker.sock
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+MemoryMax=2G
+Nice=10
+
+[Install]
+WantedBy=multi-user.target

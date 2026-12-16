@@ -134,6 +134,16 @@ The browser mixes the shared sound with the microphone, compresses it (Opus, 64 
 - Uploaded files are only read as plain audio or video, with limits on size and time, so a crafted playlist can't make FFmpeg read other files or fetch addresses. Connections can't reach the server's own network unless `VOICES_ALLOW_PRIVATE_HOSTS=1`.
 - The agent is the same for everyone and chosen by an administrator. Kilo Code with its free models can be installed from Settings; read its warning first, as those providers may keep what they are sent. Codex isn't offered, because it can read files, and here those are other people's.
 
+### Signing in with Odoo
+
+With `VOICES_SSO_URL` (Odoo's address) and `VOICES_SSO_SECRET` set, people open Voices from Odoo and sign in with their Odoo account; Voices then has no passwords or links of its own, and shows Odoo's bar on top to get back to the other apps. It needs the `dckv_voices` addon in Odoo, which gives the secret (**Settings → DCKV Voices**) and decides who may use Voices and who administers it (the *DCKV Voices* access of each user). `deploy/compose.odoo.yaml` and `deploy/nginx.conf` run it beside Odoo on the same server.
+
+It is the usual authorization code with PKCE: the browser brings back a one-time code, and the server trades it with Odoo directly. Voices asks Odoo every minute whether the sign-in still holds, so signing out of Odoo, a new password, or losing access ends it, and signing out of Voices signs out of Odoo. If Odoo can't be reached, people already signed in can go on for an hour. Someone signed out during a recording signs in again in a new tab, and the recording goes on.
+
+### Agents installed on the server
+
+In its container, Voices can't see programs on the server. `deploy/voices-agents.service` runs beside it and lends it the Claude Code and Hermes installed there: Voices sends a prompt over a socket file and gets the answer, while the sign-ins stay outside the container and each agent runs without tools, as on a desktop. What they cost is charged to the account they are signed in with. Claude Code needs a sign-in of its own for this (see the service file) and is offered once it has one; the one used on the server itself is out of its reach. Command Code isn't offered, because it can't be run without tools that read files and fetch addresses.
+
 Not in the web version: the notetaker that joins a call from a link, and running agents on another server over SSH.
 
 ## Speech pipeline

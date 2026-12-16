@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { AudioLines, LoaderCircle } from "lucide-react";
 import App from "./App";
-import { account, administer, SIGNED_OUT, type Person } from "./hosted";
+import { account, administer, SIGNED_OUT, type Person, type Sso } from "./hosted";
+import { OdooBar } from "./OdooBar";
 import { api } from "./storage";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -185,12 +186,40 @@ function UseLink({ link, onDone }: { link: string; onDone: (person: Person) => v
   );
 }
 
+// Back from Odoo: #sso=done or #sso=failed (server/app.cjs).
+const ssoResult = () => /^#sso=(done|failed)$/.exec(location.hash)?.[1] || "";
+const toOdoo = () => location.replace("/api/sso/start");
+
+// Signed out while the page was open. Signing in happens in a new tab, because leaving this
+// one would cut off a recording; this page notices by itself when it's done.
+function OdooAgain({ onDone }: { onDone: (person: Person) => void }) {
+  useEffect(() => {
+    const timer = setInterval(() => {
+      account.me().then(({ user }) => user && onDone(user), () => {});
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [onDone]);
+  return (
+    <Frame title="Sign in again." over>
+      <p>
+        You were signed out of Odoo. A recording in progress keeps going and is
+        sent once you’re back in.
+      </p>
+      <a className="primary-button" href="/api/sso/start?again" target="_blank" rel="noreferrer">
+        Sign in with Odoo
+      </a>
+    </Frame>
+  );
+}
+
 // The web version's front door. Nothing of the app is drawn, and no recording is asked for,
 // until someone has signed in.
 export function Gate() {
   const [person, setPerson] = useState<Person | null | undefined>(undefined),
     [problem, setProblem] = useState(""),
     [expired, setExpired] = useState(false),
+    [sso, setSso] = useState<Sso | null>(null),
+    [result] = useState(ssoResult),
     [link] = useState(linkToken);
   const enter = (next: Person) => {
     if (next.admin) administer(api);
@@ -199,7 +228,15 @@ export function Gate() {
   useEffect(() => {
     account
       .me()
-      .then((me) => (me ? enter(me) : setPerson(null)))
+      .then(({ user, sso }) => {
+        setSso(sso || null);
+        if (sso && ssoResult()) history.replaceState(null, "", location.pathname);
+        if (user) return enter(user);
+        // Coming back signed in and not being so means the browser keeps no cookies:
+        // asking Odoo again would go round in circles.
+        if (sso && !result && location.pathname !== "/signed-in") return toOdoo();
+        setPerson(null);
+      })
       .catch((e) => setProblem(message(e)));
     const out = () => setExpired(true);
     window.addEventListener(SIGNED_OUT, out);
@@ -230,18 +267,42 @@ export function Gate() {
         )}
       </Frame>
     );
+  if (sso && location.pathname === "/signed-in")
+    return (
+      <Frame title="You’re back in.">
+        <p>You can close this tab and go on in the one you came from.</p>
+      </Frame>
+    );
+  if (!person && sso)
+    return (
+      <Frame title="That didn’t work.">
+        <p role="alert">Odoo couldn’t sign you in to Voices. Try once more, or ask your administrator.</p>
+        <button className="primary-button" onClick={toOdoo}>
+          Sign in with Odoo
+        </button>
+      </Frame>
+    );
   if (!person) return <SignIn onDone={enter} />;
+  // Someone else: start afresh, with nothing of the last person left in the page.
+  const back = (next: Person) => {
+    if (next.id !== person.id) location.reload();
+    else setExpired(false);
+  };
+  if (sso)
+    return (
+      <div className="with-odoo-bar">
+        <OdooBar home={sso.home} person={person} />
+        <App person={person} />
+        {expired && <OdooAgain onDone={back} />}
+      </div>
+    );
   return (
     <>
       <App person={person} />
       {expired && (
         <SignIn
           again={person}
-          onDone={(next) => {
-            // Someone else: start afresh, with nothing of the last person left in the page.
-            if (next.id !== person.id) location.reload();
-            else setExpired(false);
-          }}
+          onDone={back}
         />
       )}
     </>

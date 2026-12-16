@@ -2130,3 +2130,79 @@ button > * {
   align-items: center;
   gap: 8px;
 }
+
+/* Signed in with Odoo: its bar on top, in its colors and size, and the app below */
+.odoo-bar {
+  height: 46px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 16px 0 8px;
+  background: #04315b;
+  color: rgba(255, 255, 255, 0.9);
+  font-size: 14px;
+}
+.odoo-bar > div {
+  position: relative;
+}
+.odoo-bar button {
+  display: flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 9px;
+  border-radius: 4px;
+}
+.odoo-bar button:hover:not(:disabled),
+.odoo-bar button[aria-expanded="true"] {
+  background: rgba(0, 0, 0, 0.2);
+  color: #fff;
+}
+.odoo-bar nav {
+  position: absolute;
+  top: 38px;
+  left: 0;
+  z-index: 30;
+  min-width: 220px;
+  max-height: calc(100vh - 60px);
+  overflow-y: auto;
+  padding: 6px 0;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+}
+.odoo-bar nav a {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 20px;
+  color: #374151;
+  text-decoration: none;
+}
+.odoo-bar nav a:hover,
+.odoo-bar nav a:focus-visible {
+  background: #eceff2;
+  outline: none;
+}
+.odoo-bar nav .odoo-all {
+  font-weight: 600;
+  border-bottom: 1px solid #e5e7eb;
+  margin-bottom: 4px;
+}
+.odoo-bar-app {
+  font-size: 16px;
+  font-weight: 600;
+}
+.odoo-bar-person {
+  margin-left: auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.with-odoo-bar .app-shell {
+  height: calc(100vh - 46px);
+  min-height: 0;
+}
+.sign-in a.primary-button {
+  display: inline-flex;
+  text-decoration: none;
+}

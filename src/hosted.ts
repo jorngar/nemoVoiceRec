@@ -16,8 +16,11 @@ export type Person = {
   name: string;
   admin: boolean;
   ready?: boolean;
+  odoo?: boolean;
   createdAt?: string;
 };
+// Signing in with Odoo: where its apps are.
+export type Sso = { home: string };
 class Refused extends Error {
   constructor(
     readonly status: number,
@@ -63,10 +66,11 @@ const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 // --- Accounts ---
 export const account = {
-  me: () => call<{ user: Person | null }>("GET", "/me").then((r) => r.user),
+  me: () => call<{ user: Person | null; sso?: Sso }>("GET", "/me"),
   signIn: (email: string, password: string) =>
     call<{ user: Person }>("POST", "/sign-in", { email, password }).then((r) => r.user),
-  signOut: () => call("POST", "/sign-out", {}),
+  signOut: () => call<{ next?: string }>("POST", "/sign-out", {}),
+  apps: () => call<{ name: string; url: string }[]>("GET", "/sso/apps"),
   link: (link: string) => call<{ email: string; name: string }>("POST", "/link", { link }),
   useLink: (link: string, password: string) =>
     call<{ user: Person }>("POST", "/link/use", { link, password }).then((r) => r.user),

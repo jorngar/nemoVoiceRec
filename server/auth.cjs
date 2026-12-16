@@ -62,7 +62,8 @@ function createAuth({ directory, now = Date.now, cost = COST }) {
     email: u.email,
     name: u.name,
     admin: !!u.admin,
-    ready: !!u.password,
+    ready: !!u.password || !!u.odooId,
+    ...(u.odooId ? { odoo: true } : {}),
     createdAt: u.createdAt,
   });
 
@@ -191,6 +192,23 @@ function createAuth({ directory, now = Date.now, cost = COST }) {
       save();
       return { user: shown(user), link: createLink(user.id) };
     },
+    // Someone Odoo vouches for. Known by their Odoo id, never by address, and kept up to date.
+    enter({ id, email, name, admin }) {
+      let user = load().users.find((u) => u.odooId === id);
+      const current = {
+        email: cleanEmail(email),
+        name: String(name || "").replace(/\s+/g, " ").trim().slice(0, 80) || cleanEmail(email),
+        admin: !!admin,
+      };
+      if (user && Object.keys(current).every((k) => user[k] === current[k])) return shown(user);
+      if (!user) {
+        user = { id: crypto.randomUUID(), odooId: id, password: null, createdAt: new Date(now()).toISOString() };
+        data.users.push(user);
+      }
+      Object.assign(user, current);
+      save();
+      return shown(user);
+    },
     createLink,
     remove(id, by) {
       const user = find(id);
@@ -229,10 +247,11 @@ function createAuth({ directory, now = Date.now, cost = COST }) {
       tries.delete(`pair:${place} ${address}`);
       return shown(find(user.id));
     },
-    startSession(userId) {
+    // `grant`: the Odoo sign-in it rests on, if any (sso.cjs).
+    startSession(userId, grant) {
       find(userId);
       const value = token();
-      data.sessions[digest(value)] = { userId, createdAt: now(), seenAt: now() };
+      data.sessions[digest(value)] = { userId, createdAt: now(), seenAt: now(), ...(grant ? { grant } : {}) };
       save();
       return value;
     },
@@ -250,6 +269,7 @@ function createAuth({ directory, now = Date.now, cost = COST }) {
       }
       return shown(user);
     },
+    grantOf: (value) => (value && load().sessions[digest(value)]?.grant) || null,
     endSession(value) {
       load();
       delete data.sessions[digest(value)];

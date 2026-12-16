@@ -7,6 +7,7 @@ const { transcribeRecording, applyTranscript } = require("../electron/transcribe
 const { ENGINE_VERSION, SPEAKER_MODEL, engineProgram, speechSetup } = require("../electron/speech.cjs");
 const { buildPrompt, buildNamesPrompt, parseNames, WORKFLOWS } = require("../electron/summary.cjs");
 const { AGENTS, listAgents, runAgent } = require("../electron/agents.cjs");
+const { agentsOn } = require("./agents-host.cjs");
 const { installKilo } = require("../electron/tools.cjs");
 const { writeJSON, readJSON, Problem } = require("./files.cjs");
 
@@ -15,7 +16,11 @@ const { writeJSON, readJSON, Problem } = require("./files.cjs");
 // never reach it.
 const NOT_SHARED = new Set(["codex"]);
 
-function createWork({ data, speechPaths, runProcess = spawnBackground, agentRunner = runAgent }) {
+// `host`: agents on the machine itself, when Voices runs in a container (agents-host.cjs).
+const hostAgents = () =>
+  process.env.VOICES_AGENTS_SOCKET ? agentsOn(process.env.VOICES_AGENTS_SOCKET) : null;
+
+function createWork({ data, speechPaths, runProcess = spawnBackground, agentRunner = runAgent, host = hostAgents() }) {
   const engineDir = path.join(data, "speech", ENGINE_VERSION);
   const paths = speechPaths || {
     engineDir,
@@ -58,7 +63,10 @@ function createWork({ data, speechPaths, runProcess = spawnBackground, agentRunn
   const choiceFile = path.join(data, "server.json");
   async function agentSettings() {
     const saved = await readJSON(choiceFile, {});
-    const agents = listAgents(saved).filter((a) => !NOT_SHARED.has(a.id));
+    const there = new Map(((await host?.list()) || []).map((a) => [a.id, a.path]));
+    const agents = listAgents(saved)
+      .filter((a) => !NOT_SHARED.has(a.id))
+      .map((a) => (!a.path && there.has(a.id) ? { ...a, path: there.get(a.id), onHost: true } : a));
     const agent =
       agents.find((a) => a.id === saved.agent) ||
       agents.find((a) => a.path) ||
@@ -71,6 +79,10 @@ function createWork({ data, speechPaths, runProcess = spawnBackground, agentRunn
     const { agent } = await agentSettings();
     if (!agent.path)
       throw new Problem(409, `${agent.name} isn't installed on the server yet. An administrator can install it in Settings.`);
+    if (agent.onHost) {
+      const text = await host.run(agent.id, prompt, (child) => job.onCancel(() => child.kill()));
+      return { text, agent: AGENTS[agent.id].name };
+    }
     const folder = library.cache(`agent-${require("node:crypto").randomUUID()}`);
     try {
       const text = await agentRunner(agent.id, agent.path, prompt, folder, (child) =>

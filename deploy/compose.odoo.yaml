@@ -1,0 +1,19 @@
+# Voices behind the server's own nginx, signed in to with Odoo (addon dckv_voices), instead
+# of with the Caddy of compose.yaml. From this folder, with .env filled in:
+#   docker compose -f compose.yaml -f compose.odoo.yaml up -d --build
+services:
+  voices:
+    environment:
+      VOICES_SSO_URL: ${VOICES_SSO_URL:?Set VOICES_SSO_URL in deploy/.env}
+      VOICES_SSO_SECRET: ${VOICES_SSO_SECRET:?Set VOICES_SSO_SECRET in deploy/.env}
+      VOICES_AGENTS_SOCKET: /agents/agents.sock
+    # Claude Code and Hermes run on the machine itself (voices-agents.service).
+    volumes:
+      - /var/lib/voices-agents:/agents:ro
+    # Only nginx, on this machine, can reach it (deploy/nginx.conf).
+    ports: ["127.0.0.1:8090:8080"]
+    # Transcribing takes what it gets: leave room for the other services.
+    cpus: 1.5
+    mem_limit: 3g
+  proxy:
+    profiles: [caddy]

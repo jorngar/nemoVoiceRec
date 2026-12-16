@@ -20,6 +20,7 @@ const { createWork } = require("./work.cjs");
 const { Problem } = require("./files.cjs");
 
 const COOKIE = "__Host-voices";
+const SSO_COOKIE = "__Host-voices-sso"; // a sign-in with Odoo on its way
 const MAX_PIECE = 16e6;
 const MAX_IMPORT = 8e9;
 const TYPES = {
@@ -52,6 +53,7 @@ function createApp({
   jobs = createJobs(),
   work = createWork({ data }),
   fetchImpl = createFetch(),
+  sso = null, // signing in with Odoo (sso.cjs) instead of passwords
 }) {
   const vaultFor = createVault({ directory: data });
   const libraries = new Map();
@@ -72,12 +74,12 @@ function createApp({
       })
       .end(body);
   };
-  const cookieOf = (request) =>
+  const cookieOf = (request, name = COOKIE) =>
     (request.headers.cookie || "")
       .split(";")
       .map((c) => c.trim())
-      .find((c) => c.startsWith(`${COOKIE}=`))
-      ?.slice(COOKIE.length + 1) || "";
+      .find((c) => c.startsWith(`${name}=`))
+      ?.slice(name.length + 1) || "";
   const signedIn = (value) => ({
     "Set-Cookie": `${COOKIE}=${value}; Path=/; Max-Age=${SESSION_MAX / 1000}; HttpOnly; Secure; SameSite=Lax`,
   });
@@ -136,37 +138,70 @@ function createApp({
     });
 
   route("GET", "/api/health", "anyone", async () => ({ ok: true }));
-  route("GET", "/api/me", "anyone", async ({ user }) => ({ user }));
-  route("POST", "/api/sign-in", "anyone", async ({ request, response }) => {
+  route("GET", "/api/me", "anyone", async ({ user }) => ({ user, ...(sso ? { sso: { home: sso.home } } : {}) }));
+
+  // With Odoo, accounts and passwords are Odoo's business.
+  const own = (method, pattern, access, handler) =>
+    route(method, pattern, access, sso ? async () => { throw new Problem(403, "Accounts are managed in Odoo."); } : handler);
+  if (sso) {
+    const go = (response, address, cookies) =>
+      response.writeHead(303, { Location: address, "Cache-Control": "no-store", "Set-Cookie": cookies }).end();
+    const passing = (value, age) => `${SSO_COOKIE}=${value}; Path=/; Max-Age=${age}; HttpOnly; Secure; SameSite=Lax`;
+    // `again`: from a page that was signed out, in a new tab so that a recording goes on.
+    route("GET", "/api/sso/start", "anyone", async ({ response, url }) => {
+      const { state, verifier, address } = sso.begin();
+      go(response, address, [passing([state, verifier, url.searchParams.has("again") ? "again" : "new"].join("."), 600)]);
+    });
+    route("GET", "/api/sso/callback", "anyone", async ({ request, response, url }) => {
+      const [state, verifier, kind] = cookieOf(request, SSO_COOKIE).split(".");
+      const code = url.searchParams.get("code");
+      const answer =
+        state && code && url.searchParams.get("state") === state
+          ? await sso.redeem(code, verifier).catch(() => null)
+          : null;
+      if (!answer) return go(response, "/#sso=failed", [passing("", 0)]);
+      const { id } = auth.enter(answer.user);
+      auth.endSession(cookieOf(request));
+      go(response, kind === "again" ? "/signed-in" : "/#sso=done", [
+        passing("", 0),
+        signedIn(auth.startSession(id, answer.grant))["Set-Cookie"],
+      ]);
+    });
+    route("GET", "/api/sso/apps", "person", async ({ request }) => sso.apps(auth.grantOf(cookieOf(request))));
+  }
+  own("POST", "/api/sign-in", "anyone", async ({ request, response }) => {
     const { email, password } = await fields(request);
     const user = await auth.signIn(email, password, placeOf(request));
     json(response, 200, { user }, signedIn(auth.startSession(user.id)));
   });
-  route("POST", "/api/link", "anyone", async ({ request }) => {
+  own("POST", "/api/link", "anyone", async ({ request }) => {
     const { email, name } = auth.linkOwner((await fields(request)).link);
     return { email, name };
   });
-  route("POST", "/api/link/use", "anyone", async ({ request, response }) => {
+  own("POST", "/api/link/use", "anyone", async ({ request, response }) => {
     const { link, password } = await fields(request);
     const user = await auth.useLink(link, password);
     json(response, 200, { user }, signedIn(auth.startSession(user.id)));
   });
   route("POST", "/api/sign-out", "person", async ({ request, response }) => {
+    const grant = auth.grantOf(cookieOf(request));
     auth.endSession(cookieOf(request));
-    json(response, 200, {}, signedOut);
+    // Out of Odoo as well, or the next visit would sign them straight back in.
+    if (sso && grant) await sso.signOut(grant).catch(() => {});
+    json(response, 200, sso ? { next: sso.home } : {}, signedOut);
   });
-  route("POST", "/api/password", "person", async ({ request, user }) => {
+  own("POST", "/api/password", "person", async ({ request, user }) => {
     const { current, next } = await fields(request);
     await auth.changePassword(user.id, current, next, cookieOf(request), placeOf(request));
     return {};
   });
 
   route("GET", "/api/people", "admin", async () => auth.people());
-  route("POST", "/api/people", "admin", async ({ request }) => {
+  own("POST", "/api/people", "admin", async ({ request }) => {
     const { email, name, admin } = await fields(request);
     return auth.add({ email, name, admin: admin === true });
   });
-  route("POST", "/api/people/:id/link", "admin", async ({ params }) => ({ link: auth.createLink(params.id) }));
+  own("POST", "/api/people/:id/link", "admin", async ({ params }) => ({ link: auth.createLink(params.id) }));
   // Removing someone deletes their recordings too.
   route("DELETE", "/api/people/:id", "admin", async ({ params, user }) => {
     auth.remove(params.id, user.id);
@@ -362,7 +397,15 @@ function createApp({
     const found = matching.find((r) => r.method === request.method);
     if (!found) throw new Problem(matching.length ? 405 : 404, "Not found.");
     if (request.method !== "GET") checkSameSite(request);
-    const user = auth.session(cookieOf(request));
+    let user = auth.session(cookieOf(request));
+    if (sso && user) {
+      const person = await sso.person(auth.grantOf(cookieOf(request)));
+      if (person) user = auth.enter(person);
+      else {
+        auth.endSession(cookieOf(request));
+        user = null;
+      }
+    }
     if (found.access !== "anyone" && !user) throw new Problem(401, "Sign in to continue.");
     if (found.access === "admin" && !user.admin) throw new Problem(403, "Only an administrator can do this.");
     const value = await found.handler({

@@ -19,14 +19,17 @@ export function AccountSettings({ person }: { person: Person }) {
         {person.admin ? " · administrator" : ""}
       </p>
       <div className="account-actions">
-        <button className="secondary-button" onClick={() => setOpen(!open)}>
-          Change password
-        </button>
+        {!person.odoo && (
+          <button className="secondary-button" onClick={() => setOpen(!open)}>
+            Change password
+          </button>
+        )}
         <button
           className="secondary-button"
           onClick={async () => {
-            await account.signOut().catch(() => {});
-            location.reload();
+            const done = await account.signOut().catch(() => null);
+            if (done?.next) location.assign(done.next);
+            else location.reload();
           }}
         >
           Sign out
@@ -116,9 +119,9 @@ export function PeopleSettings({ person }: { person: Person }) {
     <div className="setting-field people">
       <label>People</label>
       <p>
-        Only people listed here can sign in, and each sees only their own
-        recordings. A new link replaces someone’s password, so make one only
-        when they ask.
+        {person.odoo
+          ? "People sign in with their Odoo account, and each sees only their own recordings. Who may use Voices is set in Odoo."
+          : "Only people listed here can sign in, and each sees only their own recordings. A new link replaces someone’s password, so make one only when they ask."}
       </p>
       <ul>
         {people.map((p) => (
@@ -128,12 +131,14 @@ export function PeopleSettings({ person }: { person: Person }) {
               {p.admin ? " · administrator" : ""}
               {p.ready ? "" : " · hasn’t signed in yet"}
             </span>
-            <button
-              className="text-button"
-              onClick={() => run(async () => show(p.email, await account.newLink(p.id)))}
-            >
-              New link
-            </button>
+            {!person.odoo && (
+              <button
+                className="text-button"
+                onClick={() => run(async () => show(p.email, await account.newLink(p.id)))}
+              >
+                New link
+              </button>
+            )}
             {p.id !== person.id && (
               <button
                 className="text-button"
@@ -166,7 +171,12 @@ export function PeopleSettings({ person }: { person: Person }) {
           </button>
         </div>
       )}
-      <form
+      {person.odoo && problem && (
+        <p className="server-problem" role="alert">
+          {problem}
+        </p>
+      )}
+      {!person.odoo && <form
         className="connection-form"
         aria-label="Add a person"
         onSubmit={(e) => {
@@ -215,7 +225,7 @@ export function PeopleSettings({ person }: { person: Person }) {
             <UserPlus size={14} /> Add person
           </button>
         </div>
-      </form>
+      </form>}
     </div>
   );
 }
