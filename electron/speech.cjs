@@ -3,8 +3,11 @@
 // the Nemotron 3 Diarization speaker model, and the two speech-to-text models, Parakeet TDT
 // v3 (English and 24 other European languages) and Nemotron 3.5 ASR (language detection and
 // the rest), about 1.5 GB in all. Everything is checked: the engine archive and the speaker
-// model against the SHA-256 values pinned here, the speech-to-text models by the engine's own
-// `pull`, against the size and SHA-256 in its pinned model index.
+// model against the SHA-256 values pinned here, the speech-to-text models against the size and
+// SHA-256 of the engine's model index (pinned here too), and then once more by the engine's
+// `pull`. Voices downloads all of them itself: on Windows the engine's own download breaks
+// when the model folder's path has a space (it starts curl with _wspawnv, which doesn't quote
+// arguments, so curl writes the model to its output and the file is never there).
 const { execFile, spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
@@ -47,19 +50,29 @@ const SPEAKER_MODEL = {
   sha256: "08456d9e22cd9a323c0364d98375f3746d6e68507ebb705cd46438c534c7a3a1",
   size: 107012128,
 };
-// Where engine ${ENGINE_VERSION}'s `pull` keeps them (repository/revision/file).
+// Where engine ${ENGINE_VERSION}'s `pull` keeps them (repository/revision/file), with the size and
+// SHA-256 from its model index (share/nemo-speech/model-index.json).
 const SPEECH_MODELS = [
   {
     alias: "parakeet-tdt",
     name: "Parakeet TDT v3",
     file: "nvidia/parakeet-tdt-0.6b-v3/541d1f99c6b0c3cd0b11a95167540bb8edefd82b/parakeet-tdt-0.6b-v3.q8_0.gguf",
+    size: 713975456,
+    sha256: "e3880d0aaaaf2c308ea2c35016b2b895c423eb3fda924c1b463d1c19b7f4d32e",
   },
   {
     alias: "nemotron-3.5",
     name: "Nemotron 3.5 ASR",
     file: "nvidia/nemotron-3.5-asr-streaming-0.6b/1c8deaecc64b91f034d73e08dd8b64625eb3395d/nemotron-3.5-asr-streaming-0.6b.q8_0.gguf",
+    size: 741548352,
+    sha256: "a5c435f294eea8f88ce68dd27b8c3bfea7f777cb2fbba04fcd30eaa555f429ae",
   },
 ];
+// The Hugging Face address of a model kept at repository/revision/file.
+function modelURL(model) {
+  const [owner, repository, revision, ...name] = model.file.split("/");
+  return `https://huggingface.co/${owner}/${repository}/resolve/${revision}/${name.join("/")}`;
+}
 const platformKey = (platform = process.platform, arch = process.arch) =>
   platform === "win32"
     ? "win32-x64"
@@ -135,6 +148,8 @@ function speechSetup({
   engines = ENGINES,
   speakerModel = SPEAKER_MODEL,
   engineURLFor = engineURL,
+  models = SPEECH_MODELS,
+  modelURLFor = modelURL,
 }) {
   let state = { state: "checking" },
     running = null,
@@ -149,38 +164,57 @@ function speechSetup({
   const progress = (step, name, done, total, verifying = false) =>
     set({ state: "installing", step, steps, name, done, total, verifying });
 
-  // Downloads url to file, reporting progress, and keeps it only if its SHA-256 matches.
+  // Downloads url to file, reporting progress, and keeps it only if its SHA-256 matches. When the
+  // size is known, an unfinished download of the same file goes on where it stopped.
   async function download(url, file, sha256, step, name, expectedSize) {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    aborter = new AbortController();
-    const response = await fetchImpl(url, { signal: aborter.signal });
-    if (!response.ok) throw new Error(`The download failed (${response.status}).`);
-    const total = Number(response.headers.get("content-length")) || expectedSize || 0;
-    const hash = crypto.createHash("sha256");
     const partial = `${file}.partial`;
-    const out = fs.createWriteStream(partial);
-    let done = 0,
-      last = 0;
-    try {
-      for await (const chunk of response.body) {
+    let hash = crypto.createHash("sha256"),
+      done = 0;
+    if (expectedSize && fs.existsSync(partial) && fs.statSync(partial).size <= expectedSize)
+      for await (const chunk of fs.createReadStream(partial)) {
         hash.update(chunk);
         done += chunk.length;
-        if (!out.write(chunk)) await new Promise((r) => out.once("drain", r));
-        if (Date.now() - last > 250) {
-          last = Date.now();
-          progress(step, name, done, total || done);
-        }
       }
-    } finally {
-      await new Promise((r) => out.end(r));
-      aborter = null;
+    if (stopped) throw new Error("Cancelled.");
+    if (!expectedSize || done < expectedSize) {
+      aborter = new AbortController();
+      const response = await fetchImpl(url, {
+        signal: aborter.signal,
+        ...(done ? { headers: { Range: `bytes=${done}-` } } : {}),
+      });
+      if (!response.ok) throw new Error(`The download failed (${response.status}).`);
+      if (done && response.status !== 206) {
+        // The server sent the whole file instead of the rest.
+        hash = crypto.createHash("sha256");
+        done = 0;
+      }
+      const total = expectedSize || done + (Number(response.headers.get("content-length")) || 0);
+      const out = fs.createWriteStream(partial, { flags: done ? "a" : "w" });
+      let last = 0;
+      try {
+        for await (const chunk of response.body) {
+          hash.update(chunk);
+          done += chunk.length;
+          if (!out.write(chunk)) await new Promise((r) => out.once("drain", r));
+          if (Date.now() - last > 250) {
+            last = Date.now();
+            progress(step, name, done, total || done);
+          }
+        }
+      } finally {
+        await new Promise((r) => out.end(r));
+        aborter = null;
+      }
     }
-    progress(step, name, done, total || done, true);
+    progress(step, name, done, expectedSize || done, true);
     if (hash.digest("hex") !== sha256) {
       fs.rmSync(partial, { force: true });
       throw new Error(`${name} didn't match its checksum, so it wasn't installed. Try again.`);
     }
     fs.renameSync(partial, file);
+    // The engine's note for its own unfinished download of this file, if it started one.
+    fs.rmSync(`${partial}.revision`, { force: true });
   }
   function tar(args) {
     return new Promise((resolve, reject) =>
@@ -268,7 +302,14 @@ function speechSetup({
         if (!have.speaker)
           await download(speakerModel.url, paths.speakerModel, speakerModel.sha256, 2, speakerModel.name, speakerModel.size);
         fs.mkdirSync(paths.modelDir, { recursive: true });
-        for (const [index, model] of SPEECH_MODELS.entries()) await pull(model, index + 3);
+        for (const [index, model] of models.entries()) {
+          const file = path.join(paths.modelDir, model.file);
+          if (!fs.existsSync(file)) await download(modelURLFor(model), file, model.sha256, index + 3, model.name, model.size);
+          // With the file in place, the engine only checks it against its index and marks it
+          // verified; it downloads nothing.
+          progress(index + 3, model.name, model.size, model.size, true);
+          await pull(model, index + 3);
+        }
         set({ state: "installed" });
       } catch (error) {
         const cancelled = stopped || error.name === "AbortError";
@@ -290,6 +331,7 @@ function speechSetup({
 
 module.exports = {
   ENGINE_VERSION,
+  modelURL,
   ENGINES,
   SPEAKER_MODEL,
   SPEECH_MODELS,
