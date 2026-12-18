@@ -87,7 +87,7 @@ jobs:
       - run: npm run build:mac
       - uses: actions/upload-artifact@v7
         with:
-          name: mac
+          name: release-mac
           path: release/*.dmg
           if-no-files-found: error
 
@@ -107,7 +107,7 @@ jobs:
       - run: npm run build:win
       - uses: actions/upload-artifact@v7
         with:
-          name: windows
+          name: release-windows
           path: release/*.exe
           if-no-files-found: error
 
@@ -138,7 +138,7 @@ jobs:
           tar -czf "out/$NAME.tar.gz" -C out "$NAME"
       - uses: actions/upload-artifact@v7
         with:
-          name: web
+          name: release-web
           path: out/*.tar.gz
           if-no-files-found: error
 
@@ -201,6 +201,7 @@ jobs:
           sparse-checkout: .github
       - uses: actions/download-artifact@v8
         with:
+          pattern: release-* # not the build record the Docker step keeps
           path: assets
           merge-multiple: true
       - name: Create the release with gh
