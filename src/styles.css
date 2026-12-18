@@ -2206,3 +2206,178 @@ button > * {
   display: inline-flex;
   text-decoration: none;
 }
+
+/* Add to knowledge base (KnowledgePanel.tsx), in the Odoo sync's style. */
+.kb-intro {
+  font-size: 12px;
+  line-height: 1.7;
+  color: #8a7a64;
+  margin: 0 0 14px;
+  max-width: 720px;
+}
+.kb-vault,
+.kb-done {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid #ece4d7;
+  background: #fffdf9;
+  border-radius: 10px;
+  margin-bottom: 16px;
+  font-size: 12px;
+  color: #6d5c46;
+}
+.kb-vault > span {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.kb-vault small,
+.kb-choice small {
+  font-size: 10px;
+  color: #b1a087;
+  overflow-wrap: anywhere;
+}
+.kb-done {
+  color: #5f7a4a;
+}
+.kb-done > span {
+  flex: 1;
+}
+.kb-connect {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.kb-choice {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 320px;
+  max-width: 100%;
+  padding: 10px 14px;
+  border: 1px solid #ece4d7;
+  background: #fffdf9;
+  border-radius: 10px;
+  font-size: 12px;
+  color: #6d5c46;
+  text-align: left;
+}
+.kb-choice:hover {
+  background: #f6f1e7;
+}
+.kb-choice > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.kb-added {
+  margin-top: 0;
+}
+.kb-added .text-button {
+  display: inline-flex;
+  padding: 0 4px;
+}
+.kb-review {
+  margin-top: 6px;
+  padding: 18px 20px;
+  border: 1px solid #ece4d7;
+  background: #fffdf9;
+  border-radius: 10px;
+}
+.kb-review h3 {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  margin: 0;
+  font-size: 14px;
+  font-weight: 550;
+  color: #6d5c46;
+}
+.kb-review h3 small {
+  font-size: 10px;
+  font-weight: 400;
+  color: #b1a087;
+}
+.kb-review-intro {
+  font-size: 11px;
+  line-height: 1.7;
+  color: #a8957a;
+  margin: 6px 0 12px;
+}
+.kb-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 4px 10px;
+  padding: 9px 0;
+  border-top: 1px solid #f0e9de;
+}
+.kb-row > label {
+  flex: 1;
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  font-size: 12px;
+  color: #6d5c46;
+  cursor: pointer;
+}
+.kb-row > label input {
+  margin-top: 2px;
+}
+.kb-row > label > span {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.kb-row b {
+  font-weight: 550;
+}
+.kb-row em {
+  font-style: normal;
+  font-size: 9px;
+  font-weight: 400;
+  color: #5f7a4a;
+  margin-left: 6px;
+}
+.kb-row small {
+  font-size: 10px;
+  color: #ad9c85;
+  overflow-wrap: anywhere;
+}
+.kb-preview {
+  flex-basis: 100%;
+  margin: 4px 0 2px 22px;
+  padding: 10px 12px;
+  max-height: 320px;
+  overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11px;
+  line-height: 1.6;
+  color: #4d443a;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  border: 1px solid #e3dccf;
+  border-radius: 8px;
+  background: #fbf8f2;
+}
+.kb-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid #f0e9de;
+}
+.kb-actions span {
+  flex: 1;
+  font-size: 10px;
+  line-height: 1.6;
+  color: #a8957a;
+}

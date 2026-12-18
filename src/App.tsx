@@ -60,6 +60,7 @@ import { ConnectionsSettings } from "./Connections";
 import { AgentServerSettings, ServerAgentPath } from "./AgentServer";
 import { InstallAgent } from "./AgentInstall";
 import { SpeakersPanel } from "./SpeakersPanel";
+import { KnowledgePanel } from "./KnowledgePanel";
 import { prepareAudio, clock } from "./audio";
 import { demo } from "./demo";
 import {
@@ -336,12 +337,22 @@ const SummaryPanel = memo(function SummaryPanel({
   install,
   onInstall,
   onCancelInstall,
+  me,
+  onKnowledgeBusy,
+  onRecording,
+  onNotice,
+  onError,
 }: {
+  me?: string;
+  onKnowledgeBusy: (busy: boolean) => void;
+  onRecording: (next: Recording) => void;
+  onNotice: (message: string) => void;
+  onError: (message: string) => void;
   install: AgentInstall | null;
   onInstall: (id: string) => void;
   onCancelInstall: () => void;
   recording: Recording;
-  running: Workflow | null;
+  running: Workflow | "knowledge" | null;
   otherRunning: boolean;
   agent?: Agent;
   agents: Agent[];
@@ -353,10 +364,11 @@ const SummaryPanel = memo(function SummaryPanel({
   onCancel: () => void;
   onCopy: (text: string) => void;
 }) {
-  const [workflow, setWorkflow] = useState<Workflow>("summary"),
+  const [workflow, setWorkflow] = useState<Workflow | "knowledge">("summary"),
     [question, setQuestion] = useState("");
-  const flow = WORKFLOWS.find((w) => w.id === workflow)!;
-  const note = noteOf(recording, workflow);
+  const knowledge = workflow === "knowledge";
+  const flow = WORKFLOWS.find((w) => w.id === workflow) || WORKFLOWS[0];
+  const note = knowledge ? undefined : noteOf(recording, workflow);
   const available = !!api.summarize && !recording.demo;
   const name = agent?.name || "your agent";
   const asking = workflow === "ask";
@@ -395,6 +407,17 @@ const SummaryPanel = memo(function SummaryPanel({
             {noteOf(recording, w.id) && <span aria-label="written" />}
           </button>
         ))}
+        {api.knowledgePlan && (
+          <button
+            role="tab"
+            aria-selected={knowledge}
+            className={knowledge ? "active" : ""}
+            onClick={() => setWorkflow("knowledge")}
+          >
+            Knowledge base
+            {recording.knowledge && <span aria-label="added" />}
+          </button>
+        )}
       </div>
       {asking && (
         <form
@@ -452,7 +475,7 @@ const SummaryPanel = memo(function SummaryPanel({
               ))}
           </select>
         </label>
-        {running === workflow ? (
+        {knowledge ? null : running === workflow ? (
           <button className="text-button" onClick={onCancel}>
             Cancel
           </button>
@@ -468,7 +491,18 @@ const SummaryPanel = memo(function SummaryPanel({
           </button>
         )}
       </div>
-      {running === workflow ? (
+      {knowledge && available && agent?.path ? (
+        <KnowledgePanel
+          recording={recording}
+          agent={agent}
+          blocked={otherRunning || (!!running && running !== "knowledge")}
+          me={me}
+          onBusy={onKnowledgeBusy}
+          onRecording={onRecording}
+          onNotice={onNotice}
+          onError={onError}
+        />
+      ) : running === workflow ? (
         <div className="summary-running">
           <LoaderCircle className="spin" size={18} />
           {name === "your agent" ? "Your agent" : name} is reading the
@@ -756,7 +790,7 @@ export default function App({ person }: { person?: Person } = {}) {
     [renaming, setRenaming] = useState(false),
     [summarizing, setSummarizing] = useState<{
       id: string;
-      workflow: Workflow;
+      workflow: Workflow | "knowledge";
     } | null>(null),
     [menu, setMenu] = useState<{
       recording: Recording;
@@ -2149,6 +2183,19 @@ export default function App({ person }: { person?: Person } = {}) {
                   summaryLanguage={settings?.summaryLanguage || "en-US"}
                   onLanguage={chooseSummaryLanguage}
                   onWrite={writeNote}
+                  me={person?.name}
+                  onKnowledgeBusy={(busy) =>
+                    setSummarizing(
+                      busy ? { id: active.id, workflow: "knowledge" } : null,
+                    )
+                  }
+                  onRecording={(next) =>
+                    setItems((prev) =>
+                      prev.map((r) => (r.id === next.id ? next : r)),
+                    )
+                  }
+                  onNotice={setNotice}
+                  onError={setError}
                   onCancel={() => void api.cancelSummary?.()}
                   onCopy={(text) => void copyText(text, "Copied")}
                 />

@@ -26,6 +26,8 @@ export type Recording = {
     contacts: Record<string, { id: number; name: string; noted?: string }>;
   };
   demo?: boolean;
+  // When it was last added to the Obsidian knowledge base, and where its page went.
+  knowledge?: { addedAt: string; vault: string; meeting: string; pages: number };
 };
 export type Progress = {
   id?: string;
@@ -38,6 +40,38 @@ export type Progress = {
 // What the agent can write about a recording. The summary is stored in `summary`,
 // the others in `notes`.
 export type Workflow = "summary" | "minutes" | "actions" | "email" | "ask";
+// "Add to knowledge base": what the window sends the agent from the vault, and what the agent
+// proposes (see electron/knowledge.cjs and src/knowledge.ts).
+export type KnowledgeContext = {
+  vault: string;
+  pages: {
+    id: string;
+    title: string;
+    kind: "entity" | "source" | "overview" | "other";
+    text: string;
+  }[];
+  catalog: string[];
+  me?: string;
+};
+export type KnowledgeEntity = {
+  name: string;
+  type: "person" | "organization" | "project" | "product" | "place" | "other";
+  page: string | null;
+  speaker: string | null;
+  role: string | null;
+  facts: string[];
+  related: string[];
+};
+export type KnowledgePlan = {
+  title: string;
+  description: string;
+  tags: string[];
+  body: string;
+  entities: KnowledgeEntity[];
+  agent?: string;
+};
+// An Obsidian vault on this computer (the desktop app).
+export type VaultInfo = { path: string; name: string; open?: boolean };
 export type Summary = {
   text: string;
   language: string;
@@ -242,6 +276,15 @@ export interface Bridge {
   ): Promise<Recording>;
   cancelSummary?(): Promise<void>;
   inferSpeakers?(id: string): Promise<NameSuggestion[]>;
+  knowledgePlan?(id: string, context: KnowledgeContext): Promise<KnowledgePlan>;
+  // The desktop app's vault; the web version uses the browser's folder access instead.
+  vaults?(): Promise<{ current: VaultInfo | null; found: VaultInfo[] }>;
+  useVault?(path: string | null): Promise<VaultInfo | null>;
+  chooseVault?(): Promise<VaultInfo | null>;
+  vaultList?(): Promise<string[]>;
+  vaultRead?(path: string): Promise<string>;
+  vaultWrite?(path: string, text: string, expected: string | null): Promise<void>;
+  vaultOpen?(path: string): Promise<void>;
   odooFind?(connectionId: string, names: string[]): Promise<OdooContact[][]>;
   odooApply?(
     connectionId: string,

@@ -9,6 +9,7 @@ const fs = require("node:fs");
 const fsp = require("node:fs/promises");
 const path = require("node:path");
 const { importAudio } = require("../electron/importer.cjs");
+const { knowledgeRecord } = require("../electron/knowledge.cjs");
 const { PRIVATE, writeJSON, readJSON, Problem } = require("./files.cjs");
 
 const MAX_STREAM = 4e9;
@@ -183,6 +184,7 @@ function createLibrary({ directory, ffmpegPath, now = Date.now }) {
               .map(([key, name]) => [key, String(name).slice(0, 120)]),
           );
         if (Array.isArray(changes.turns)) item.turns = changes.turns;
+        if ("knowledge" in changes) item.knowledge = knowledgeRecord(changes.knowledge);
       }),
     remove: (id) =>
       inTurn(id, async () => {

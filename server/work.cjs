@@ -6,6 +6,7 @@ const { spawnBackground } = require("../electron/background.cjs");
 const { transcribeRecording, applyTranscript } = require("../electron/transcribe.cjs");
 const { ENGINE_VERSION, SPEAKER_MODEL, engineProgram, speechSetup } = require("../electron/speech.cjs");
 const { buildPrompt, buildNamesPrompt, parseNames, WORKFLOWS } = require("../electron/summary.cjs");
+const { buildKnowledgePrompt, parseKnowledge } = require("../electron/knowledge.cjs");
 const { AGENTS, listAgents, runAgent } = require("../electron/agents.cjs");
 const { agentsOn } = require("./agents-host.cjs");
 const { installKilo } = require("../electron/tools.cjs");
@@ -140,6 +141,14 @@ function createWork({ data, speechPaths, runProcess = spawnBackground, agentRunn
         if (workflow === "summary") latest.summary = note;
         else latest.notes = { ...latest.notes, [workflow]: note };
       });
+    },
+    // The vault stays in the person's browser; only the pages it chose come with the job, and
+    // the plan goes back to it to be written there.
+    async knowledge(library, id, context, job) {
+      const item = await transcribed(library, id);
+      const { summaryLanguage } = await library.settings();
+      const { text, agent } = await ask(library, job, buildKnowledgePrompt(item, context, summaryLanguage));
+      return { ...parseKnowledge(text, item, context), agent };
     },
     async names(library, id, job) {
       const item = await transcribed(library, id);

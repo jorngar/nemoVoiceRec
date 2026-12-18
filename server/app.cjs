@@ -371,7 +371,7 @@ function createApp({
 
   route("GET", "/api/jobs", "person", async ({ user }) => jobs.running(user.id));
   route("POST", "/api/jobs", "person", async ({ request, user, library }) => {
-    const { kind, recording, workflow, question } = await fields(request);
+    const { kind, recording, workflow, question, context } = await fields(request, 400e3);
     await library.read(recording);
     if (kind === "transcribe")
       return jobs.start(user.id, { lane: "speech", kind, about: recording, limit: 5 }, (job) =>
@@ -384,6 +384,10 @@ function createApp({
     if (kind === "names")
       return jobs.start(user.id, { lane: "agent", kind, about: recording, limit: 1 }, (job) =>
         work.names(library, recording, job),
+      );
+    if (kind === "knowledge")
+      return jobs.start(user.id, { lane: "agent", kind, about: recording, limit: 1 }, (job) =>
+        work.knowledge(library, recording, context, job),
       );
     throw new Problem(400, "Unknown kind of job.");
   });

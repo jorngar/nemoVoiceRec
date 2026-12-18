@@ -62,6 +62,16 @@ contextBridge.exposeInMainWorld("voices", {
   summarize: (id, workflow, question) =>
     ipcRenderer.invoke("summary:create", id, workflow, question),
   cancelSummary: () => ipcRenderer.invoke("summary:cancel"),
+  knowledgePlan: (id, context) =>
+    ipcRenderer.invoke("knowledge:plan", id, context),
+  vaults: () => ipcRenderer.invoke("vault:known"),
+  useVault: (where) => ipcRenderer.invoke("vault:use", where),
+  chooseVault: () => ipcRenderer.invoke("vault:choose"),
+  vaultList: () => ipcRenderer.invoke("vault:list"),
+  vaultRead: (relative) => ipcRenderer.invoke("vault:read", relative),
+  vaultWrite: (relative, text, expected) =>
+    ipcRenderer.invoke("vault:write", relative, text, expected),
+  vaultOpen: (relative) => ipcRenderer.invoke("vault:open", relative),
   inferSpeakers: (id) => ipcRenderer.invoke("speakers:infer", id),
   odooFind: (connectionId, names) =>
     ipcRenderer.invoke("odoo:find", connectionId, names),

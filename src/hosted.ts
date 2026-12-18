@@ -339,6 +339,7 @@ export function hostedBridge(shared: {
     summarize: (id, workflow, question) =>
       write<Recording>({ kind: "note", recording: id, workflow, question }),
     inferSpeakers: (id) => write({ kind: "names", recording: id }),
+    knowledgePlan: (id, context) => write({ kind: "knowledge", recording: id, context }),
     cancelSummary: async () => {
       if (writing) await call("DELETE", `/jobs/${writing}`);
     },

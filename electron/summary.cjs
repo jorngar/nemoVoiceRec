@@ -228,4 +228,12 @@ function parseNames(text, item) {
   }
   return found;
 }
-module.exports = { buildPrompt, buildNamesPrompt, parseNames, WORKFLOWS };
+module.exports = {
+  buildPrompt,
+  buildNamesPrompt,
+  parseNames,
+  WORKFLOWS,
+  stamp,
+  speakerLabel,
+  languageName,
+};

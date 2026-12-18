@@ -26,6 +26,12 @@ const {
   WORKFLOWS,
 } = require("./summary.cjs");
 const {
+  buildKnowledgePrompt,
+  parseKnowledge,
+  knowledgeRecord,
+} = require("./knowledge.cjs");
+const { knownVaults, vaultFiles, obsidianLink } = require("./vault.cjs");
+const {
   AGENTS,
   agentPath,
   serverAgentPath,
@@ -780,6 +786,7 @@ app.whenReady().then(async () => {
     const item = await metadata(id);
     for (const key of ["title", "favorite", "deleted", "speakers", "turns"])
       if (key in changes) item[key] = changes[key];
+    if ("knowledge" in changes) item.knowledge = knowledgeRecord(changes.knowledge);
     await atomicWrite(file(id, "json"), JSON.stringify(item));
     return item;
   });
@@ -1105,6 +1112,74 @@ app.whenReady().then(async () => {
       );
       if (summaryCancelled) throw new Error("Cancelled.");
       return parseNames(text, item);
+    } finally {
+      summaryProcess = null;
+    }
+  });
+  // "Add to knowledge base" (src/knowledge.ts). The window reads the vault and chooses what to
+  // write; the vault itself is one Obsidian lists or a folder the user picked here, never a
+  // path the window names, and vault.cjs keeps every page inside it.
+  const vaultInfo = (where) => ({ path: where, name: path.basename(where) });
+  const currentVault = async () => {
+    const { vaultPath } = await settings();
+    if (!vaultPath) throw new Error("Choose your Obsidian vault first.");
+    try {
+      if ((await fs.stat(vaultPath)).isDirectory()) return vaultFiles(vaultPath);
+    } catch {}
+    throw new Error("Your Obsidian vault isn't where it was. Choose it again.");
+  };
+  handle("vault:known", async () => {
+    const { vaultPath } = await settings();
+    return { current: vaultPath ? vaultInfo(vaultPath) : null, found: await knownVaults() };
+  });
+  handle("vault:use", async (where) => {
+    if (where === null) {
+      await saveSettings({ vaultPath: null });
+      return null;
+    }
+    if (!(await knownVaults()).some((v) => v.path === where))
+      throw new Error("That isn't one of Obsidian's vaults.");
+    await saveSettings({ vaultPath: where });
+    return vaultInfo(where);
+  });
+  handle("vault:choose", async () => {
+    const result = await dialog.showOpenDialog(win, {
+      title: "Choose your Obsidian vault",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    await saveSettings({ vaultPath: result.filePaths[0] });
+    return vaultInfo(result.filePaths[0]);
+  });
+  handle("vault:list", async () => (await currentVault()).list());
+  handle("vault:read", async (relative) => (await currentVault()).read(relative));
+  handle("vault:write", async (relative, text, expected) =>
+    (await currentVault()).write(relative, text, expected),
+  );
+  handle("vault:open", async (relative) => {
+    const files = await currentVault();
+    await shell.openExternal(obsidianLink(files.name, relative));
+  });
+  // The agent proposes the pages; besides the transcript it gets the vault pages the window
+  // chose about the people and companies in it.
+  handle("knowledge:plan", async (id, context) => {
+    if (summaryProcess) throw new Error("Your agent is already writing.");
+    const item = await metadata(id);
+    if (!item.transcribed || !item.turns?.length)
+      throw new Error("Transcribe this recording first.");
+    const { s, agent, binary, server } = await readyAgent();
+    summaryCancelled = false;
+    try {
+      const text = await runAgent(
+        s.agent,
+        binary,
+        buildKnowledgePrompt(item, context, s.summaryLanguage),
+        path.join(app.getPath("userData"), "cache", `knowledge-${validateId(id)}`),
+        (child) => (summaryProcess = child),
+        server,
+      );
+      if (summaryCancelled) throw new Error("Cancelled.");
+      return { ...parseKnowledge(text, item, context), agent: agent.name };
     } finally {
       summaryProcess = null;
     }

@@ -353,6 +353,42 @@ test("notes are written by the server's agent, one at a time per person, and can
   await s.close();
 });
 
+test("the knowledge base plan comes from the server's agent; the vault itself stays in the browser", async () => {
+  const prompts = [];
+  const agentRunner = async (id, binary, prompt) => {
+    prompts.push(prompt);
+    return '<body>\n## Summary\nMet [[Ana Ruiz]].\n```dataviewjs\nx\n```\n</body>\n{"title": "Launch plan", "description": "Friday launch", "tags": ["meeting"], "entities": [{"name": "Ana Ruiz", "type": "person", "page": "p1", "speaker": "Speaker 1", "facts": ["Launches on Friday. [00:00:00]"]}]}';
+  };
+  const s = await start({ agentRunner });
+  fs.writeFileSync(path.join(s.data, "server.json"), JSON.stringify({ agent: "claude", agentPaths: { claude: "/opt/claude" } }));
+  const ana = await s.person("ana@example.com");
+  const id = "22222222-2222-4222-8222-222222222222";
+  const item = { id, title: "Launch", createdAt: "2026-12-14T09:00:00Z", duration: 9, peaks: [], speakers: { speaker_1: "Ana Ruiz" }, transcribed: true, turns: [{ start: 0, end: 9, speaker: "speaker_1", text: "The launch is on Friday." }] };
+  const folder = path.join(s.data, "people", ana.user.id, "recordings");
+  fs.mkdirSync(folder, { recursive: true });
+  fs.writeFileSync(path.join(folder, `${id}.json`), JSON.stringify(item));
+  try {
+  const context = { vault: "Company", pages: [{ id: "p1", title: "Ana Ruiz", kind: "entity", text: "# Ana Ruiz\nWorks at Acme." }], catalog: ["Acme"] };
+  const done = await ana.finished((await ana.send("POST", "/api/jobs", { kind: "knowledge", recording: id, context })).body);
+  assert.equal(done.state, "done", done.error);
+  assert.equal(done.result.title, "Launch plan");
+  assert.deepEqual([done.result.entities[0].page, done.result.entities[0].speaker], ["p1", "speaker_1"]);
+  assert.equal(done.result.agent, "Claude Code");
+  assert.doesNotMatch(done.result.body, /dataviewjs/);
+  assert.match(prompts[0], /<page id="p1" title="Ana Ruiz" kind="entity">\n# Ana Ruiz\nWorks at Acme\./);
+  assert.match(prompts[0], /The launch is on Friday/);
+  const huge = { ...context, pages: [{ id: "p1", title: "x", kind: "entity", text: "x".repeat(500e3) }] };
+  assert.equal((await ana.send("POST", "/api/jobs", { kind: "knowledge", recording: id, context: huge })).status, 413);
+  assert.equal(prompts.length, 1, "nothing too large reaches the agent");
+  // The recording notes where it went, in a checked form only.
+  const marked = await ana.send("PATCH", `/api/recordings/${id}`, { knowledge: { addedAt: "2026-12-15T10:00:00Z", vault: "Company", meeting: "wiki/sources/launch.md", pages: 4, extra: "<script>" } });
+  assert.deepEqual(marked.body.knowledge, { addedAt: "2026-12-15T10:00:00.000Z", vault: "Company", meeting: "wiki/sources/launch.md", pages: 4 });
+  assert.equal((await ana.send("PATCH", `/api/recordings/${id}`, { knowledge: { addedAt: "not a date" } })).body.knowledge, undefined);
+  } finally {
+    await s.close();
+  }
+});
+
 test("transcriptions wait their turn and say how many are ahead", async () => {
   const jobs = createJobs({ lanes: { speech: 1 } });
   const ends = [];
