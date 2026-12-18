@@ -1,6 +1,8 @@
 # The web version of Voices for a server: the interface, the server that runs it, FFmpeg.
 # The speech engine and models (1.5 GB) are installed once into /data, not here.
-FROM node:22-bookworm-slim AS interface
+# The interface is the same on every processor, so it is built on the builder's own: a
+# multi-platform build (the release workflow's) then only emulates the stage below.
+FROM --platform=$BUILDPLATFORM node:22-bookworm-slim AS interface
 WORKDIR /app
 COPY package.json package-lock.json ./
 # Only the interface is built here; Electron and other install scripts aren't needed.

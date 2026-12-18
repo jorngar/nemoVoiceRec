@@ -1,6 +1,6 @@
 {
   "name": "voices-recorder",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "A quiet place for every voice.",
   "main": "electron/main.cjs",
   "scripts": {

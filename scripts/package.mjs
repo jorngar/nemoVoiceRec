@@ -30,7 +30,8 @@ const adHoc =
   process.argv[2] === "--mac" && !process.env.CSC_LINK && !process.env.CSC_NAME
     ? ["-c.mac.identity=-", "-c.mac.hardenedRuntime=false"]
     : [];
-const result = spawnSync("npx", ["electron-builder", ...target, ...adHoc], {
+// Never publish from here: the release workflow (.github/workflows/release.yml) does that with gh.
+const result = spawnSync("npx", ["electron-builder", ...target, ...adHoc, "--publish", "never"], {
   stdio: "inherit",
   shell: process.platform === "win32",
 });

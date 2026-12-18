@@ -6,6 +6,8 @@
 name: voices
 services:
   voices:
+    # Built here by default; VOICES_IMAGE in .env can name a released image instead.
+    image: ${VOICES_IMAGE:-voices-voices}
     build:
       context: ..
       dockerfile: deploy/Dockerfile

@@ -12,7 +12,8 @@ const temp = () => fs.mkdtempSync(path.join(os.tmpdir(), "voices-speech-"));
 const sha = (buffer) => crypto.createHash("sha256").update(buffer).digest("hex");
 // A stand-in release archive: an engine whose `pull` behaves like NeMo-Speech.cpp's (it
 // announces the size, grows a .partial file, verifies, keeps the model with a .verified mark).
-function fakeRelease({ pullFails = false } = {}) {
+// delay: seconds between the four pieces of each model's download.
+function fakeRelease({ pullFails = false, delay = "0.15" } = {}) {
   const dir = temp(),
     root = path.join(dir, "nemo-speech-0.3.1-macos-aarch64-metal");
   for (const sub of ["bin", "lib", "include", "share/licenses"]) fs.mkdirSync(path.join(root, sub), { recursive: true });
@@ -29,7 +30,7 @@ ${pullFails ? 'echo "curl: (6) Could not resolve host: huggingface.co" >&2; exit
 m="$NEMO_SPEECH_MODEL_DIR/$f"
 mkdir -p "$(dirname "$m")"
 echo "[model] downloading $2@abc (asr, 0.5 MiB)" >&2
-for i in 1 2 3 4; do head -c 131072 /dev/zero >> "$m.partial"; sleep ${process.env.SLOW_PULL || "0.15"}; done
+for i in 1 2 3 4; do head -c 131072 /dev/zero >> "$m.partial"; sleep ${delay}; done
 echo "[model] verifying size and SHA-256..." >&2
 mv "$m.partial" "$m"; touch "$m.verified"
 `,
@@ -74,10 +75,13 @@ function setupFor(base, { engineBody, speakerBody, speakerSha, onChange } = {}) 
   return { setup, paths };
 }
 
-test("one button installs the engine, the speaker model and both speech models, with progress", async () => {
-  const engineBody = fakeRelease(),
+test("one button installs the engine, the speaker model and both speech models, with progress", async (t) => {
+  // Each model takes 1.6 s, so progress (reported every 0.5 s) is seen mid-download even on a
+  // slow machine.
+  const engineBody = fakeRelease({ delay: "0.4" }),
     speakerBody = crypto.randomBytes(300000);
   const server = await serve({ "/engine.tar.gz": engineBody, "/speaker.gguf": speakerBody });
+  t.after(server.close);
   const seen = [];
   const { setup, paths } = setupFor(server.base, { engineBody, speakerBody, onChange: (s) => seen.push(s) });
   assert.equal(setup.check().state, "missing");
@@ -104,19 +108,18 @@ test("one button installs the engine, the speaker model and both speech models, 
   const before = server.hits.length;
   await setup.install();
   assert.equal(server.hits.length, before);
-  await server.close();
 });
 
-test("a file that doesn't match its checksum is not installed, and a retry fetches only what's missing", async () => {
+test("a file that doesn't match its checksum is not installed, and a retry fetches only what's missing", async (t) => {
   const engineBody = fakeRelease(),
     speakerBody = crypto.randomBytes(1000);
   const server = await serve({ "/engine.tar.gz": engineBody, "/speaker.gguf": speakerBody });
+  t.after(server.close);
   const { setup, paths } = setupFor(server.base, { engineBody, speakerBody, speakerSha: "0".repeat(64) });
   await assert.rejects(setup.install(), /didn't match its checksum/);
   assert.equal(setup.state().state, "failed");
   assert.ok(!fs.existsSync(paths.speakerModel) && !fs.existsSync(`${paths.speakerModel}.partial`));
   assert.ok(fs.existsSync(paths.engine), "the engine stays installed");
-  await server.close();
 });
 
 test("offline, it says so", async () => {
@@ -129,12 +132,11 @@ test("offline, it says so", async () => {
   assert.deepEqual(setup.state(), { state: "failed", error: "This computer seems to be offline." });
 });
 
-test("cancel stops the download and leaves transcription not installed", async () => {
-  process.env.SLOW_PULL = "1";
-  const engineBody = fakeRelease(),
+test("cancel stops the download and leaves transcription not installed", async (t) => {
+  const engineBody = fakeRelease({ delay: "1" }),
     speakerBody = crypto.randomBytes(1000);
-  delete process.env.SLOW_PULL;
   const server = await serve({ "/engine.tar.gz": engineBody, "/speaker.gguf": speakerBody });
+  t.after(server.close);
   let cancelled = false;
   const { setup } = setupFor(server.base, {
     engineBody,
@@ -148,5 +150,4 @@ test("cancel stops the download and leaves transcription not installed", async (
   });
   await assert.rejects(setup.install(), /Cancelled/);
   assert.equal(setup.state().state, "missing");
-  await server.close();
 });

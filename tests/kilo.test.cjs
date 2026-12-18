@@ -59,7 +59,9 @@ test("Kilo Code's errors are shown, and the session is still deleted", async () 
   assert.equal(fs.readFileSync(path.join(dir, "deleted"), "utf8").trim(), "session delete ses_abc12345");
 });
 
-test("on a server, the lockdown travels with it", async () => {
+test("on a server, the lockdown travels with it", async (t) => {
+  // ssh runs the command with the server's login shell; zsh (macOS's) is the strictest case.
+  if (spawnSync("zsh", ["-c", "true"]).error) return t.skip("needs zsh");
   const dir = temp(),
     kilo = fakeKilo(dir);
   const script = remote.agentScript(kilo, AGENTS.kilo.args(remote.PROMPT), AGENTS.kilo.input, AGENTS.kilo.env);

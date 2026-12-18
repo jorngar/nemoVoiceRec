@@ -1,0 +1,226 @@
+name: Release
+
+# Builds the Mac app, the Windows installers and the web version, then publishes them together
+# as one GitHub release with the gh CLI. Nothing is published unless every build succeeds.
+#
+# Start it either way, after raising "version" in package.json:
+#   git tag v0.4.0 && git push origin v0.4.0      the tag must match package.json
+#   gh workflow run release.yml                   tags the default branch's latest commit
+#   gh workflow run release.yml -f draft=true     the same, as a draft to look at first
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Save the release as a draft
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: 22
+
+jobs:
+  prepare:
+    name: Version and tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # with tags, to see whether the version is already taken
+      - name: Read the version
+        id: version
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag="v$version"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "$tag" ]]; then
+            echo "::error::Tag $GITHUB_REF_NAME doesn't match the version in package.json ($version). Tag the commit as $tag."
+            exit 1
+          fi
+          if existing=$(git rev-parse -q --verify "refs/tags/$tag^{commit}") && [[ "$existing" != "$GITHUB_SHA" ]]; then
+            echo "::error::$tag already marks another commit ($existing). Raise the version in package.json first."
+            exit 1
+          fi
+          [[ "$version" == *-* ]] && prerelease=true || prerelease=false
+          {
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - name: Install what the tests use
+        # FFmpeg for the server's media tests; zsh to run agent commands as an SSH server would.
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg zsh
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: npm test
+
+  mac:
+    name: Mac app
+    needs: prepare
+    runs-on: macos-latest # Apple Silicon, the only Mac the app is built for
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      # Signed ad hoc by scripts/package.mjs (there is no Developer ID certificate).
+      - run: npm run build:mac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: release/*.dmg
+          if-no-files-found: error
+
+  windows:
+    name: Windows installers
+    needs: prepare
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      # x64, arm64, and one installer holding both.
+      - run: npm run build:win
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: release/*.exe
+          if-no-files-found: error
+
+  web:
+    name: Web version
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+      - run: npm run build:hosted
+      # Runs as it is (node server/main.cjs, with the interface already built), and is also a
+      # copy of the repository that deploy/ can build its Docker image from.
+      - name: Pack the web version
+        env:
+          NAME: Voices-Web-${{ needs.prepare.outputs.version }}
+        run: |
+          mkdir -p "out/$NAME"
+          cp -R README.md package.json package-lock.json tsconfig.json vite.config.ts index.html \
+            .dockerignore public src electron server deploy dist-hosted "out/$NAME/"
+          tar -czf "out/$NAME.tar.gz" -C out "$NAME"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: web
+          path: out/*.tar.gz
+          if-no-files-found: error
+
+  docker:
+    name: Web version image
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.image.outputs.image }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Name the image
+        id: image
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+        run: |
+          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/voices-web"
+          tags="$image:$VERSION"
+          [[ "$PRERELEASE" == true ]] || tags+=",$image:latest"
+          echo "image=$image" >> "$GITHUB_OUTPUT"
+          echo "tags=$tags" >> "$GITHUB_OUTPUT"
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: deploy/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.image.outputs.tags }}
+          # The source label links the package to this repository, so it gets the same access.
+          labels: |
+            org.opencontainers.image.title=Voices web version
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  release:
+    name: Publish the release
+    needs: [prepare, mac, windows, web, docker]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Create the release with gh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+          DRAFT: ${{ inputs.draft || false }}
+          IMAGE: ${{ needs.docker.outputs.image }}
+        run: |
+          ls -l assets
+          notes=$(sed -e "s|{version}|$VERSION|g" -e "s|{image}|$IMAGE|g" .github/release-notes.md)
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            # A re-run: replace the files of the release made the first time.
+            gh release upload "$TAG" assets/* --clobber
+          else
+            flags=()
+            [[ "$PRERELEASE" == true ]] && flags+=(--prerelease)
+            [[ "$DRAFT" == true ]] && flags+=(--draft)
+            gh release create "$TAG" assets/* --target "$GITHUB_SHA" --title "Voices $VERSION" \
+              --notes "$notes" --generate-notes "${flags[@]}"
+          fi

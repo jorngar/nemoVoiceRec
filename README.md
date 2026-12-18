@@ -46,6 +46,19 @@ Windows notes: imports are converted on disk by the bundled FFmpeg (a static x64
 
 If Windows shows a white window and Voices then closes, Chromium's GPU process failed to start ("GPU process isn't usable", exit code -2147483645). The usual cause is that its sandbox can't read the app's files in a per-user install, so the installer grants app containers read access to the install folder (`build/installer.nsh`). If a start still fails, Voices steps to a safer graphics level, kept in `<dataDirectory>/graphics.json`. First the GPU process runs without its sandbox (pages and call windows keep theirs), then it also draws in software, then it draws in software inside the main process with no separate GPU process (the same as `--disable-gpu --in-process-gpu`). A start counts as failed when the GPU process ends while Voices starts (Voices restarts at once) or when the app dies before its window has been up for 10 seconds (the next start steps down). The level resets when the app version changes. To fix an existing install by hand, run `icacls "%LOCALAPPDATA%\Programs\Voices" /grant "*S-1-15-2-1:(OI)(CI)(RX)" /grant "*S-1-15-2-2:(OI)(CI)(RX)" /T /C /Q`, or start it once with `Voices.exe --disable-gpu-sandbox`.
 
+### Releasing
+
+`.github/workflows/release.yml` builds everything on GitHub and publishes it as one release with the gh CLI. It makes the Mac app (on an Apple Silicon runner), the three Windows installers, `Voices-Web-<version>.tar.gz` and the Docker image `ghcr.io/<owner>/voices-web:<version>` for amd64 and arm64. The web archive runs as it is (`node server/main.cjs`) and is also a copy of the repository that `deploy/` can build from. The unit tests run first, and nothing is published unless every build succeeds. Raise `version` in `package.json`, commit, push, then either:
+
+```sh
+git tag v0.4.1 && git push origin v0.4.1     # the tag must match package.json
+gh workflow run release.yml                 # or let it tag the default branch's latest commit
+gh workflow run release.yml -f draft=true   # the same, as a draft to look at first
+gh run watch                                # follow it
+```
+
+A version with a hyphen (`0.5.0-beta.1`) becomes a pre-release and leaves the image's `latest` tag alone. Running it again for the same version replaces the release's files. The apps are unsigned, as when built locally. To run a released image on a server, set `VOICES_IMAGE=ghcr.io/<owner>/voices-web:<version>` in `deploy/.env` and run `docker compose pull voices && docker compose up -d` instead of `--build`. If the repository is private, so is the image: the server first needs `docker login ghcr.io` with a token that can read packages. Mac and Windows runners use up a private repository's included Actions minutes faster than Linux ones.
+
 ## Where data is stored
 
 By default the recording library, settings and speech cache live in the standard app-data folder:
