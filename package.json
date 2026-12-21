@@ -1,6 +1,6 @@
 {
   "name": "voices-recorder",
-  "version": "0.5.1",
+  "version": "0.6.0",
   "description": "A quiet place for every voice.",
   "main": "electron/main.cjs",
   "scripts": {
@@ -19,7 +19,7 @@
     "test:e2e": "playwright test"
   },
   "keywords": [],
-  "author": "Voices",
+  "author": "United Consulting Asia (https://www.unitedconsulting.asia)",
   "license": "ISC",
   "dependencies": {
     "docx": "^9.8.1",

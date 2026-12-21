@@ -1,5 +1,9 @@
 # Voices
 
+<a href="https://www.unitedconsulting.asia/"><img src="src/united-logo.png" width="168" alt="United Consulting Asia"></a>
+
+Voices is made by [United Consulting Asia](https://www.unitedconsulting.asia/), which also builds [AI agents and tools for businesses](https://www.unitedconsulting.asia/our-services/ai-services/) and trains teams to use them.
+
 **Private recording with speaker separation, processed entirely on your Mac.**
 
 Record or import a conversation and get a transcript that knows who said what: up to eight voices, each with its own color and a name you choose. Speech recognition and speaker separation run locally on NVIDIA's Nemotron and Parakeet models, so your audio never leaves the machine and no account or upload is needed.

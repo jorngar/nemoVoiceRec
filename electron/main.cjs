@@ -54,6 +54,7 @@ const {
   speechSetup,
 } = require("./speech.cjs");
 const { meetingLink, allowedInCall } = require("./meeting.cjs");
+const { AI_SERVICES, CONTACT, isUnited } = require("./united.cjs");
 const { connectionStore } = require("./connections.cjs");
 const { odooSync } = require("./odoosync.cjs");
 const {
@@ -545,7 +546,7 @@ app.whenReady().then(async () => {
     height: 850,
     minWidth: 840,
     minHeight: 630,
-    title: "Voices",
+    title: "Voices by United Consulting",
     titleBarStyle: "hiddenInset",
     trafficLightPosition: { x: 20, y: 21 },
     backgroundColor: "#f8f8f7",
@@ -658,7 +659,11 @@ app.whenReady().then(async () => {
       return new Response(null, { status: 404 });
     }
   });
-  win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  // Links to United Consulting's site open in the person's browser; nothing opens in Voices.
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (isUnited(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
   win.webContents.on("will-navigate", (event) => event.preventDefault());
   win.on("close", (event) => {
     if (recording || busy || call) {
@@ -1269,6 +1274,11 @@ app.whenReady().then(async () => {
       process.platform !== "darwin" ||
       (await systemPreferences.askForMediaAccess("microphone")),
   );
+  app.setAboutPanelOptions({
+    applicationName: "Voices",
+    copyright: "© United Consulting Asia",
+    credits: "Made by United Consulting Asia\nwww.unitedconsulting.asia",
+  });
   Menu.setApplicationMenu(
     Menu.buildFromTemplate([
       ...(process.platform === "darwin"
@@ -1290,6 +1300,13 @@ app.whenReady().then(async () => {
       { role: "editMenu" },
       { role: "viewMenu" },
       { role: "windowMenu" },
+      {
+        role: "help",
+        submenu: [
+          { label: "More AI Tools and Consulting", click: () => void shell.openExternal(AI_SERVICES) },
+          { label: "Contact United Consulting", click: () => void shell.openExternal(CONTACT) },
+        ],
+      },
     ]),
   );
   await (dev

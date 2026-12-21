@@ -94,6 +94,99 @@ button > * {
 .app-name svg {
   color: #c65c50;
 }
+/* United Consulting Asia, who make Voices */
+.app-maker {
+  display: flex;
+  align-items: center;
+  margin-left: 11px;
+  padding-left: 11px;
+  height: 18px;
+  border-left: 1px solid #d5d2cc;
+  border-radius: 1px;
+  -webkit-app-region: no-drag;
+}
+.united-mark {
+  display: block;
+}
+.united-more {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 14px 23px 0;
+  border-top: 1px solid #e1dfdb;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #7c766d;
+  text-decoration: none;
+}
+.united-more:hover {
+  color: #302f2d;
+}
+.united-more:focus-visible {
+  outline: 2px solid #668baf;
+  outline-offset: -3px;
+}
+.app-maker:focus-visible,
+.united-logo:focus-visible,
+.united-links a:focus-visible,
+.united-footer a:focus-visible {
+  outline: 2px solid #668baf;
+  outline-offset: 3px;
+}
+.united-logo,
+.united-logo img {
+  display: block;
+  flex-shrink: 0;
+}
+.united-card {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  margin-top: 14px;
+  padding: 16px;
+  border: 1px solid #ebe5da;
+  border-radius: 7px;
+}
+.united-card p {
+  margin: 0 0 9px;
+  font-size: 11px;
+  line-height: 1.65;
+  color: #7d6f5b;
+}
+.united-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+}
+.united-links a,
+.united-footer > a:last-child {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 550;
+  color: #5d5344;
+  text-decoration: none;
+}
+.united-links a:hover,
+.united-footer > a:last-child:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.united-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  margin-top: 34px;
+  padding-top: 20px;
+  border-top: 1px solid #e6e3dd;
+}
+/* The logo file has a small margin of its own. */
+.united-footer .united-logo {
+  margin-left: -2px;
+}
 .sidebar-content {
   padding: 12px 15px 0;
   display: flex;
@@ -157,6 +250,7 @@ button > * {
   color: #85827c;
 }
 .search {
+  flex-shrink: 0;
   height: 32px;
   border: 1px solid #e1dfda;
   border-radius: 6px;
@@ -248,8 +342,7 @@ button > * {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  border-top: 1px solid #e1dfdb;
-  padding: 15px 19px;
+  padding: 10px 19px 15px;
 }
 .settings-button {
   display: flex;
@@ -862,11 +955,16 @@ button > * {
   flex: 1;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   padding: 28px;
   text-align: center;
   color: #b7a58e;
-  min-height: 250px;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+.transcript-empty > * {
+  flex-shrink: 0;
 }
 .transcript-symbol {
   background: #f4f0e9;
@@ -892,6 +990,25 @@ button > * {
   margin-top: 17px;
   color: #b9ac9a;
   font-size: 9px;
+}
+/* A short window: the button stays in view, above the footer. */
+@media (max-height: 790px) {
+  .transcript-empty {
+    padding: 10px 20px;
+  }
+  .transcript-symbol,
+  .transcript-empty p br {
+    display: none;
+  }
+  .transcript-empty h2 {
+    margin: 0 0 3px;
+  }
+  .transcript-empty p {
+    margin-bottom: 11px;
+  }
+  .transcript-empty small {
+    margin-top: 9px;
+  }
 }
 .secondary-button,
 .primary-button {
@@ -1678,6 +1795,14 @@ button > * {
   .sidebar {
     width: 225px;
   }
+  /* Clear of the window buttons, which macOS draws up to 74 px from the left. */
+  .window-space {
+    padding-right: 15px;
+  }
+  .app-maker {
+    margin-left: 8px;
+    padding-left: 8px;
+  }
   .toolbar {
     padding: 0 25px;
   }
@@ -1715,6 +1840,11 @@ button > * {
   }
   .app-name {
     font-size: 12px;
+  }
+  .united-card {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
   }
   .toolbar {
     padding: 0 18px;

@@ -4,6 +4,7 @@ import App from "./App";
 import { account, administer, SIGNED_OUT, type Person, type Sso } from "./hosted";
 import { OdooBar } from "./OdooBar";
 import { api } from "./storage";
+import { UnitedFooter } from "./United";
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 // A one-time link carries its token after the #, which browsers never send to servers, so it
@@ -27,6 +28,7 @@ function Frame({
         </div>
         <h1>{title}</h1>
         {children}
+        {!over && <UnitedFooter />}
       </main>
     </div>
   );

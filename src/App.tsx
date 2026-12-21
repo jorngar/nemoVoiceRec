@@ -55,6 +55,7 @@ import { api, HOSTED, PLACE } from "./storage";
 import { shareOptions, startAudio, support, watchSilence } from "./capture";
 import { CaptureGuide, guideNeeded } from "./CaptureGuide";
 import { AccountSettings, PeopleSettings } from "./People";
+import { MadeByUnited, UnitedLink, UnitedMark } from "./United";
 import type { Person } from "./hosted";
 import { ConnectionsSettings } from "./Connections";
 import { AgentServerSettings, ServerAgentPath } from "./AgentServer";
@@ -1534,6 +1535,14 @@ export default function App({ person }: { person?: Person } = {}) {
           <span className="app-name">
             <AudioLines size={17} /> Voices
           </span>
+          <UnitedLink
+            to="home"
+            arrow={false}
+            className="app-maker"
+            title="Made by United Consulting Asia"
+          >
+            <UnitedMark />
+          </UnitedLink>
         </div>
         <div className="sidebar-content">
           <div className="library-label">YOUR LIBRARY</div>
@@ -1613,6 +1622,9 @@ export default function App({ person }: { person?: Person } = {}) {
             )}
           </div>
         </div>
+        <UnitedLink to="ai" className="united-more">
+          More AI tools &amp; consulting
+        </UnitedLink>
         <div className="sidebar-footer">
           <button onClick={openSettings} className="settings-button">
             <Settings2 size={16} />
@@ -2134,7 +2146,7 @@ export default function App({ person }: { person?: Person } = {}) {
                   </div>
                   <h2>The words are already here.</h2>
                   <p>
-                    Turn this recording into a transcript.
+                    Turn this recording into a transcript.{" "}
                     <br />
                     Each speaker gets a voice, a name, and a color.
                   </p>
@@ -2638,6 +2650,7 @@ export default function App({ person }: { person?: Person } = {}) {
                 Speaker names are assigned by you.
               </p>
             </div>
+            <MadeByUnited />
             {!window.voices && !HOSTED && (
               <p className="subtle-note">
                 You’re in the browser preview. Open the Electron app to use

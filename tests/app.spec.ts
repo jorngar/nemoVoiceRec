@@ -313,3 +313,50 @@ test.describe("when the browser holds back the sound mix", () => {
     expect(Number(seconds.slice(3))).toBeGreaterThanOrEqual(2);
   });
 });
+
+test("United Consulting's logo and links are there, and nothing is loaded from its site", async ({ page }) => {
+  const outside: string[] = [];
+  page.on("request", (request) => {
+    if (/^https?:/.test(request.url()) && !request.url().startsWith("http://127.0.0.1:")) outside.push(request.url());
+  });
+  await page.goto("/");
+  const site = "https://www.unitedconsulting.asia";
+  await expect(page).toHaveTitle("Voices by United Consulting");
+  await expect(page.locator(".app-maker").getByRole("img", { name: "United Consulting Asia" })).toBeVisible();
+  await page.getByRole("button", { name: "Settings" }).click();
+  const card = page.getByRole("region", { name: "About United Consulting Asia" });
+  await card.scrollIntoViewIfNeeded();
+  const logo = card.getByRole("img", { name: "United Consulting Asia" });
+  await expect(logo).toBeVisible();
+  expect(await logo.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBe(421);
+  for (const [link, path] of [
+    [page.locator(".app-maker"), "/"],
+    [page.getByRole("link", { name: "More AI tools & consulting" }), "/our-services/ai-services/"],
+    [card.getByRole("link", { name: "More AI tools" }), "/our-services/ai-services/"],
+    [card.getByRole("link", { name: "Talk to a consultant" }), "/contact-us/"],
+  ] as const) {
+    await expect(link).toHaveAttribute("href", site + path);
+    await expect(link).toHaveAttribute("target", "_blank");
+    await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  }
+  expect(outside).toEqual([]);
+});
+
+test("the button that starts a transcription is in view in every window size the app allows", async ({ page }) => {
+  await page.goto("/");
+  await page.locator("input[type=file]").setInputFiles({
+    name: "Short window.wav",
+    mimeType: "audio/wav",
+    buffer: wav(),
+  });
+  await expect(page.getByRole("heading", { name: "Short window", exact: true })).toBeVisible();
+  const button = page.locator(".transcript-empty .secondary-button");
+  for (const [width, height] of [[840, 630], [1260, 630], [840, 700], [1260, 789], [1260, 791], [1260, 850]]) {
+    await page.setViewportSize({ width, height });
+    const box = (await button.boundingBox())!;
+    const footer = (await page.locator(".workspace-footer").boundingBox())!;
+    const tabs = (await page.locator(".transcript-toolbar").boundingBox())!;
+    expect(box.y, `${width}×${height}`).toBeGreaterThan(tabs.y + tabs.height);
+    expect(box.y + box.height, `${width}×${height}`).toBeLessThanOrEqual(footer.y);
+  }
+});
