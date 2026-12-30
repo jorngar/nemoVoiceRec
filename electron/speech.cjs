@@ -29,7 +29,7 @@ const ENGINES = {
     sha256: "18b422adc6866fcc0778c6505a5ea0bd5d4e10e4916cde6b8687b63ac25ae3c8",
     keep: (file) => /^(bin\/[^/]+\.(exe|dll)|share\/.+)$/i.test(file),
   },
-  // The web server (see server/). CPU builds, which run on any VPS.
+  // The Ubuntu app and the web server (see server/). CPU builds, which run on any VPS.
   "linux-x64": {
     archive: `nemo-speech-${ENGINE_VERSION}-linux-x86_64-cpu.tar.gz`,
     sha256: "3613e32436ed8a760b6faafdb70121c53fe2a39341df33182fd946685d712e68",

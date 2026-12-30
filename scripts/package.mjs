@@ -1,4 +1,4 @@
-// Packages the desktop app with electron-builder: `node scripts/package.mjs --mac|--win`.
+// Packages the desktop app with electron-builder: `node scripts/package.mjs --mac|--win|--linux`.
 // Machine-specific settings (e.g. ELECTRON_CACHE / ELECTRON_BUILDER_CACHE on another drive)
 // can live in an untracked .env.local; see .env.example.
 import { spawnSync } from "node:child_process";
@@ -15,6 +15,7 @@ const targets = {
   "--mac": ["--mac", "dmg"],
   "--win": ["--win", "nsis", "--x64", "--arm64"],
   "--win-dir": ["--win", "dir", "--x64"],
+  "--linux": ["--linux", "deb", "--x64", "--arm64"],
 };
 const target = targets[process.argv[2]];
 if (!target) {

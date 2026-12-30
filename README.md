@@ -41,6 +41,7 @@ The browser preview supports recording (the microphone, or a tab or screen you c
 |---|---|---|
 | `npm run build:mac` | `release/Voices-<version>-arm64.dmg` (and `release/mac-arm64/Voices.app`) | Apple Silicon only, macOS 13 or later. Build on an Apple Silicon Mac. Transcription is not bundled: the app installs it on request (see [Speech runtime](#speech-runtime)). |
 | `npm run build:win` | `release/Voices-Setup-<version>-<arch>.exe` (x64 and arm64) | NSIS installer. Can be built from macOS. Bundles FFmpeg for imports (downloaded by `scripts/fetch-ffmpeg.mjs` into `.runtime/ffmpeg`). Transcription is installed from inside the app, as on macOS. |
+| `npm run build:linux` | `release/Voices-<version>-<arch>.deb` (amd64 and arm64) | For Ubuntu 22.04 or later; install with `sudo apt install ./Voices-<version>-amd64.deb`. Can be built from macOS. Bundles FFmpeg for imports. Transcription is installed from inside the app, as on macOS. |
 | `npm run build:web` | `dist-web/` | The browser preview as a static site for any web host; `npm run preview:web` serves it locally. Recording, import and playback only. |
 | `npm run build:hosted` | `dist-hosted/` | The interface of the web version on a server; `npm run start:web` runs its server. `deploy/` has everything for a VPS. |
 
@@ -52,7 +53,7 @@ If Windows shows a white window and Voices then closes, Chromium's GPU process f
 
 ### Releasing
 
-`.github/workflows/release.yml` builds everything on GitHub and publishes it as one release with the gh CLI. It makes the Mac app (on an Apple Silicon runner), the three Windows installers, `Voices-Web-<version>.tar.gz` and the Docker image `ghcr.io/<owner>/voices-web:<version>` for amd64 and arm64. The web archive runs as it is (`node server/main.cjs`) and is also a copy of the repository that `deploy/` can build from. The unit tests run first, and nothing is published unless every build succeeds. Raise `version` in `package.json`, commit, push, then either:
+`.github/workflows/release.yml` builds everything on GitHub and publishes it as one release with the gh CLI. It makes the Mac app (on an Apple Silicon runner), the three Windows installers, the two Ubuntu packages, `Voices-Web-<version>.tar.gz` and the Docker image `ghcr.io/<owner>/voices-web:<version>` for amd64 and arm64. The web archive runs as it is (`node server/main.cjs`) and is also a copy of the repository that `deploy/` can build from. The unit tests run first, and nothing is published unless every build succeeds. Raise `version` in `package.json`, commit, push, then either:
 
 ```sh
 git tag v0.4.1 && git push origin v0.4.1     # the tag must match package.json
@@ -69,6 +70,7 @@ By default the recording library, settings and speech cache live in the standard
 
 - macOS: `~/Library/Application Support/Voices`
 - Windows: `%APPDATA%\Voices`
+- Ubuntu: `~/.config/Voices`
 
 To keep them elsewhere (for example on an external drive), create `location.json` in that folder:
 

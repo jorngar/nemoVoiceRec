@@ -1,7 +1,8 @@
 name: Release
 
-# Builds the Mac app, the Windows installers and the web version, then publishes them together
-# as one GitHub release with the gh CLI. Nothing is published unless every build succeeds.
+# Builds the Mac app, the Windows installers, the Ubuntu packages and the web version, then
+# publishes them together as one GitHub release with the gh CLI. Nothing is published unless
+# every build succeeds.
 #
 # Start it either way, after raising "version" in package.json:
 #   git tag v0.4.0 && git push origin v0.4.0      the tag must match package.json
@@ -111,6 +112,34 @@ jobs:
           path: release/*.exe
           if-no-files-found: error
 
+  linux:
+    name: Ubuntu packages
+    needs: prepare
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      # amd64 and arm64.
+      - run: npm run build:linux
+      - name: Check that the package installs with everything it needs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ./release/*-amd64.deb
+          if ldd /opt/Voices/voices | grep "not found"; then
+            echo "::error::The package doesn't depend on every library Voices uses."
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-linux
+          path: release/*.deb
+          if-no-files-found: error
+
   web:
     name: Web version
     needs: prepare
@@ -190,7 +219,7 @@ jobs:
 
   release:
     name: Publish the release
-    needs: [prepare, mac, windows, web, docker]
+    needs: [prepare, mac, windows, linux, web, docker]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

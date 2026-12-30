@@ -52,7 +52,7 @@ import type {
   Workflow,
 } from "./types";
 import { api, HOSTED, PLACE } from "./storage";
-import { shareOptions, startAudio, support, watchSilence } from "./capture";
+import { shareOptions, startAudio, support, watchSilence, UNPROCESSED } from "./capture";
 import { CaptureGuide, guideNeeded } from "./CaptureGuide";
 import { AccountSettings, PeopleSettings } from "./People";
 import { MadeByUnited, UnitedLink, UnitedMark } from "./United";
@@ -1107,11 +1107,13 @@ export default function App({ person }: { person?: Person } = {}) {
       return mic;
     };
     // The desktop app decides what is captured (setDisplayMediaRequestHandler in the main
-    // process); a browser asks the user, who picks the tab or screen with the call.
+    // process); a browser asks the user, who picks the tab or screen with the call. On Linux
+    // the sound must be unprocessed: Chromium's automatic gain control would turn down the
+    // system's own input for it (to 8%, and leave it there), which records silence.
     const played = async () => {
       const display = await navigator.mediaDevices.getDisplayMedia(
         window.voices
-          ? { audio: true, video: true }
+          ? { audio: /Linux/.test(navigator.userAgent) ? UNPROCESSED : true, video: true }
           : shareOptions(support().reach),
       );
       sources.push(display);

@@ -89,15 +89,19 @@ function stayHere() {
   controller?.setFocusBehavior?.("no-focus-change");
   return controller ? { controller } : {};
 }
-// What to ask the browser to share. The sound is taken as it is (no voice processing), and
-// without what Voices itself plays. A picture always comes with it; Voices drops it at once.
+// Sound taken as it is, without voice processing.
+export const UNPROCESSED = {
+  echoCancellation: false,
+  noiseSuppression: false,
+  autoGainControl: false,
+};
+// What to ask the browser to share. The sound is taken as it is, and without what Voices
+// itself plays. A picture always comes with it; Voices drops it at once.
 export const shareOptions = (reach: Reach) =>
   ({
     video: { displaySurface: reach === "everything" ? "monitor" : "browser" },
     audio: {
-      echoCancellation: false,
-      noiseSuppression: false,
-      autoGainControl: false,
+      ...UNPROCESSED,
       suppressLocalAudioPlayback: false,
       restrictOwnAudio: true,
     },

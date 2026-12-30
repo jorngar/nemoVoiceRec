@@ -213,7 +213,9 @@ const file = (id, ext) => path.join(root(), `${validateId(id)}.${ext}`);
 function ffmpegPath() {
   if (process.env.VOICES_FFMPEG) return process.env.VOICES_FFMPEG;
   const name = process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg";
-  const platform = process.platform === "win32" ? "win32-x64" : "darwin-arm64";
+  const platform =
+    { win32: "win32-x64", linux: `linux-${process.arch}` }[process.platform] ||
+    "darwin-arm64";
   return (
     [
       app.isPackaged
@@ -611,6 +613,10 @@ app.whenReady().then(async () => {
     const frame = call?.window?.webContents.mainFrame;
     if (request.frame !== win.webContents.mainFrame) callback({});
     else if (frame) callback({ video: frame, audio: frame });
+    // On Wayland (Ubuntu's default) asking for the screen opens a sharing dialog every time,
+    // so the picture that has to come with the sound is this window's own.
+    else if (call?.computer && process.platform === "linux")
+      callback({ video: request.frame, audio: "loopback" });
     else if (call?.computer)
       desktopCapturer
         .getSources({

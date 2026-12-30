@@ -1,6 +1,6 @@
 {
   "name": "voices-recorder",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "A quiet place for every voice.",
   "main": "electron/main.cjs",
   "scripts": {
@@ -13,6 +13,7 @@
     "start:web": "node server/main.cjs",
     "build:mac": "npm run build && node scripts/fetch-ffmpeg.mjs --mac && node scripts/package.mjs --mac",
     "build:win": "npm run build && node scripts/fetch-ffmpeg.mjs --win && node scripts/package.mjs --win",
+    "build:linux": "npm run build && node scripts/fetch-ffmpeg.mjs --linux && node scripts/package.mjs --linux",
     "package": "npm run build:mac",
     "start": "electron . --production",
     "test": "node --test tests/*.test.cjs",
@@ -21,6 +22,8 @@
   "keywords": [],
   "author": "United Consulting Asia (https://www.unitedconsulting.asia)",
   "license": "ISC",
+  "homepage": "https://www.unitedconsulting.asia/",
+  "desktopName": "voices.desktop",
   "dependencies": {
     "docx": "^9.8.1",
     "lucide-react": "^1.48.0",
@@ -91,6 +94,42 @@
             "LICENSE.txt"
           ]
         }
+      ]
+    },
+    "linux": {
+      "target": "deb",
+      "icon": "build/icon.icns",
+      "category": "AudioVideo;Audio;Recorder",
+      "executableName": "voices",
+      "syncDesktopName": true,
+      "maintainer": "United Consulting Asia (https://www.unitedconsulting.asia)",
+      "synopsis": "Records conversations and writes down who said what",
+      "extraResources": [
+        {
+          "from": ".runtime/ffmpeg/linux-${arch}",
+          "to": "ffmpeg",
+          "filter": [
+            "ffmpeg",
+            "README.txt",
+            "LICENSE.txt"
+          ]
+        }
+      ]
+    },
+    "deb": {
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "libgbm1",
+        "libasound2t64 | libasound2"
       ]
     },
     "dmg": {
